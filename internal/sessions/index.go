@@ -419,6 +419,10 @@ type UsageRow struct {
 	Cost     float64 `json:"cost"`
 	Usage    Usage   `json:"usage"`
 	Sessions int     `json:"sessions"`
+	// The sessions behind this row as "<source>/<id>", so a chart click can list exactly them.
+	// Archived sessions have no transcript to open and are kept apart.
+	SessionIDs  []string `json:"sessionIds"`
+	ArchivedIDs []string `json:"archivedIds,omitempty"`
 }
 
 type UsageResult struct {
@@ -468,7 +472,7 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 
 	type key struct{ bucket, group string }
 	rows := map[key]*UsageRow{}
-	sessions := map[key]map[string]bool{}
+	sessions := map[key]map[string]bool{} // session key -> archived
 	ix.mu.RLock()
 	for _, e := range ix.entries {
 		groups := func(model string) []string {
@@ -507,13 +511,23 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 				}
 				r.Cost += p.CostUSD
 				r.Usage.Add(p.Usage)
-				sessions[k][e.summary.ID] = true
+				sessions[k][e.source+"/"+e.summary.ID] = e.summary.Archived
 			}
 		}
 	}
 	ix.mu.RUnlock()
 	for k, r := range rows {
 		r.Sessions = len(sessions[k])
+		r.SessionIDs = []string{}
+		for id, archived := range sessions[k] {
+			if archived {
+				r.ArchivedIDs = append(r.ArchivedIDs, id)
+			} else {
+				r.SessionIDs = append(r.SessionIDs, id)
+			}
+		}
+		sort.Strings(r.SessionIDs)
+		sort.Strings(r.ArchivedIDs)
 		res.Rows = append(res.Rows, *r)
 	}
 	sort.Slice(res.Rows, func(i, j int) bool {

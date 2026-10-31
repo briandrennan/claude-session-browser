@@ -32,6 +32,14 @@ make dev PORT=9090 WEB_PORT=5174        # API on :9090, Vite on http://localhost
 in `config.yml` alone. Vite uses `--strictPort`: if `WEB_PORT` is taken it exits rather than
 picking another port.
 
+## Drilling into sessions
+
+Clicking the usage chart (a segment, a column, or a legend entry) or the Project × model grid (a
+cell, a project, or a model) jumps to the Sessions table and lists exactly the sessions with usage
+in what you clicked. The selection lives in the URL, so Back undoes it and survives opening a
+session; changing the date range clears it. Archived sessions have no transcript and are not
+listed. Costs in the table are still whole-session totals.
+
 ## Team usage
 
 Each person exports their transcripts into a shared folder (a mount, synced drive, or a

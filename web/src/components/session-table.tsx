@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { ArrowDown, ArrowUp, Filter, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, Filter, Search, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -22,25 +22,35 @@ type SortKey = 'start' | 'title' | 'project' | 'activeSeconds' | 'userPrompts' |
 
 const friction = (s: Summary) => s.toolErrors + s.rejections + s.interrupts
 
+// A subset picked on a chart. ids is undefined until the chart's data has loaded.
+export type TableFocus = { key: string; label: string; note?: string; ids?: Set<string>; onClear: () => void }
+
+const noFilters = () => ({ project: new Set<string>(), model: new Set<string>(), tag: new Set<string>(), source: new Set<string>() })
+
 type Props = {
   sessions: Summary[]
+  focus?: TableFocus
   vocabulary: string[]
   labels: Record<string, string>
   onUpdate: (id: string, patch: Partial<Summary>) => void
   onVocabulary: (tags: string[]) => void
 }
 
-export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabulary }: Props) {
+export function SessionTable({ sessions, focus, vocabulary, labels, onUpdate, onVocabulary }: Props) {
   const navigate = useNavigate()
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'start', desc: true })
-  const [filters, setFilters] = useState<{ project: Set<string>; model: Set<string>; tag: Set<string>; source: Set<string> }>({
-    project: new Set(),
-    model: new Set(),
-    tag: new Set(),
-    source: new Set(),
-  })
+  const [filters, setFilters] = useState(noFilters)
   const [limit, setLimit] = useState(50)
+
+  // A new focus starts from its full set: earlier search and filters could hide all of it.
+  const focusKey = focus?.key
+  useEffect(() => {
+    if (!focusKey) return
+    setQ('')
+    setFilters(noFilters())
+    setLimit(50)
+  }, [focusKey])
 
   const options = useMemo(
     () => ({
@@ -56,6 +66,7 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
     const needle = q.trim().toLowerCase()
     const out = sessions.filter(
       (s) =>
+        (!focus || !!focus.ids?.has(`${s.source}/${s.id}`)) &&
         (!needle || `${s.title} ${s.firstPrompt} ${s.project} ${s.id}`.toLowerCase().includes(needle)) &&
         (!filters.project.size || filters.project.has(s.project)) &&
         (!filters.source.size || filters.source.has(s.source)) &&
@@ -71,7 +82,7 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
       return sort.desc ? -c : c
     })
     return out
-  }, [sessions, q, filters, sort])
+  }, [sessions, focus, q, filters, sort])
 
   const toggleFilter = (k: keyof typeof filters, v: string) =>
     setFilters((f) => {
@@ -131,7 +142,7 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setFilters({ project: new Set(), model: new Set(), tag: new Set(), source: new Set() })}
+            onClick={() => setFilters(noFilters())}
           >
             Clear
           </Button>
@@ -140,6 +151,16 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
           {rows.length} of {sessions.length} sessions
         </span>
       </div>
+      {focus && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border bg-muted/50 py-1 pr-1 pl-3 text-sm">
+          <Filter className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="font-medium">{focus.label}</span>
+          {focus.note && <span className="text-xs text-muted-foreground">{focus.note}</span>}
+          <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Clear chart selection" onClick={focus.onClear}>
+            <X />
+          </Button>
+        </div>
+      )}
       <div className="overflow-x-auto rounded-lg border">
         <Table>
           <TableHeader>
@@ -225,7 +246,7 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
             {!rows.length && (
               <TableRow>
                 <TableCell colSpan={10} className="h-24 text-center text-muted-foreground">
-                  No sessions match.
+                  {focus && !focus.ids ? 'Loading…' : 'No sessions match.'}
                 </TableCell>
               </TableRow>
             )}

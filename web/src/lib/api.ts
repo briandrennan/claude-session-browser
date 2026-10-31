@@ -206,7 +206,16 @@ export type SessionDetail = {
   suggestion?: Suggestion
 }
 
-export type UsageRow = { bucket: string; group: string; cost: number; usage: Usage; sessions: number }
+export type UsageRow = {
+  bucket: string
+  group: string
+  cost: number
+  usage: Usage
+  sessions: number
+  // "<source>/<id>"; archived sessions have no transcript to open and are kept apart.
+  sessionIds: string[]
+  archivedIds?: string[]
+}
 export type UsageResult = { buckets: string[]; rows: UsageRow[] }
 
 export type SearchQuery = {

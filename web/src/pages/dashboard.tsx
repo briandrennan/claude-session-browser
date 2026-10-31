@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { CalendarIcon } from 'lucide-react'
 import type { DateRange } from 'react-day-picker'
@@ -8,12 +8,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { SessionTable } from '@/components/session-table'
+import { SessionTable, type TableFocus } from '@/components/session-table'
 import { ClassifyButton } from '@/components/suggestion'
-import { formatMetric, UsageChart, type Metric } from '@/components/usage-chart'
+import { formatMetric, metricValue, UsageChart, type Metric } from '@/components/usage-chart'
 import { useFetch } from '@/hooks/use-fetch'
 import { api, promptTokens, totalTokens, type ClassifierStatus, type Summary, type UsageResult } from '@/lib/api'
-import { duration, modelLabel, sessionHref, tokens, usd } from '@/lib/format'
+import { bucketLabel, duration, modelLabel, sessionHref, tokens, usd } from '@/lib/format'
+import { focusRows, parseFocus, rowSessions, type Focus } from '@/lib/focus'
 import { bestInk, mix, parseColor } from '@/lib/color'
 import { PRESETS, presetRange, type Preset } from '@/lib/range'
 import { useThemeContext } from '@/theme/provider'
@@ -51,13 +52,15 @@ function useDashboardParams() {
       for (const [k, v] of Object.entries(patch)) v === null ? p.delete(k) : p.set(k, v)
       return p
     })
-  return { preset, group, metric, range, set }
+  const focusParam = params.get('focus')
+  const focus = useMemo(() => parseFocus(focusParam), [focusParam])
+  return { preset, group, metric, range, focus, set }
 }
 
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 export function DashboardPage() {
-  const { preset, group, metric, range, set } = useDashboardParams()
+  const { preset, group, metric, range, focus, set } = useDashboardParams()
   const meta = useFetch(() => api.meta(), [])
   // The grouping travels with its data: useFetch keeps the previous result while the next one
   // loads, and charting old rows under the new grouping flashes a wrong chart and drops
@@ -84,6 +87,44 @@ export function DashboardPage() {
 
   const archivedCount = sessions.data?.filter((s) => s.archived).length ?? 0
 
+  const sessionsCard = useRef<HTMLDivElement>(null)
+  const applyFocus = (f: Focus) => {
+    set({ focus: JSON.stringify(f) })
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    sessionsCard.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
+  }
+  const clearFocus = () => set({ focus: null })
+
+  // Chart selections resolve against the chart's own rows; while those load, ids stays undefined.
+  const focusSource = focus?.from === 'matrix' ? matrix.data : usage.data?.group === group ? usage.data.data : undefined
+  const tableFocus = useMemo((): TableFocus | undefined => {
+    if (!focus) return undefined
+    const rows = focusSource && focusRows(focusSource.rows, focus)
+    const picked = rows && rowSessions(rows)
+    const parts =
+      focus.from === 'matrix'
+        ? [focus.project, focus.model && modelLabel(focus.model, labels)]
+        : [
+            focus.bucket && bucketLabel(focus.bucket),
+            focus.groups && (focus.groups.length === 1 ? groupLabel(focus.groups[0]) : `Other (${focus.groups.length})`),
+          ]
+    const shownMetric: Metric = focus.from === 'matrix' ? 'cost' : metric
+    const notes = rows && [
+      shownMetric !== 'sessions' &&
+        `${formatMetric(rows.reduce((a, r) => a + metricValue(r, shownMetric), 0), shownMetric)} selected; each row's cost is its whole session's`,
+      picked?.archived && `${picked.archived} archived not listed`,
+    ]
+    return {
+      key: JSON.stringify(focus),
+      label: parts.filter(Boolean).join(' · '),
+      note: notes?.filter(Boolean).join(' · '),
+      ids: picked?.ids,
+      onClear: clearFocus,
+    }
+    // set (via clearFocus) is recreated each render but only touches the current URL params.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, focusSource, metric, labels, groupLabel])
+
   const updateSession = (id: string, patch: Partial<Summary>) =>
     sessions.setData((list) => list?.map((s) => (s.id === id ? { ...s, ...patch } : s)))
 
@@ -96,7 +137,7 @@ export function DashboardPage() {
           variant="outline"
           size="sm"
           value={preset}
-          onValueChange={(v) => v && v !== 'custom' && set({ range: v, from: null, to: null })}
+          onValueChange={(v) => v && v !== 'custom' && set({ range: v, from: null, to: null, focus: null })}
         >
           {PRESETS.map((p) => (
             <ToggleGroupItem key={p} value={p} className="px-3">
@@ -107,9 +148,9 @@ export function DashboardPage() {
         <CustomRange
           active={preset === 'custom'}
           range={range}
-          onChange={(r) => r.from && r.to && set({ range: 'custom', from: ymd(r.from), to: ymd(r.to) })}
+          onChange={(r) => r.from && r.to && set({ range: 'custom', from: ymd(r.from), to: ymd(r.to), focus: null })}
         />
-        <ToggleGroup type="single" variant="outline" size="sm" value={group} onValueChange={(v) => v && set({ group: v })}>
+        <ToggleGroup type="single" variant="outline" size="sm" value={group} onValueChange={(v) => v && set({ group: v, ...(focus?.from === 'chart' && { focus: null }) })}>
           {[...GROUPS, ...((meta.data?.sources.length ?? 0) > 1 ? [{ value: 'source' as Group, label: 'Person' }] : [])].map((g) => (
             <ToggleGroupItem key={g.value} value={g.value} className="px-3">
               {g.label}
@@ -125,7 +166,7 @@ export function DashboardPage() {
           <div>
             <CardTitle>{METRICS.find((m) => m.value === metric)?.label} over time</CardTitle>
             <CardDescription>
-              By {shownGroup === 'source' ? 'person' : GROUPS.find((g) => g.value === shownGroup)?.label.toLowerCase()} · list price at time of use, subagents included
+              By {shownGroup === 'source' ? 'person' : GROUPS.find((g) => g.value === shownGroup)?.label.toLowerCase()} · list price at time of use, subagents included. Click a segment, column or legend entry to list its sessions.
             </CardDescription>
           </div>
           <ToggleGroup type="single" variant="outline" size="sm" value={metric} onValueChange={(v) => v && set({ metric: v })}>
@@ -153,6 +194,7 @@ export function DashboardPage() {
               hourly={usage.data.data.buckets[0]?.length > 10}
               grouping={usage.data.group}
               label={groupLabel}
+              onFocus={(f) => applyFocus({ from: 'chart', ...f })}
             />
           ) : (
             <Skeleton className="h-[300px] w-full" />
@@ -164,9 +206,9 @@ export function DashboardPage() {
         <Card className="lg:col-span-3">
           <CardHeader>
             <CardTitle>Project × model</CardTitle>
-            <CardDescription>API-equivalent cost; darker cells cost more. Shows how the model mix differs per project.</CardDescription>
+            <CardDescription>API-equivalent cost; darker cells cost more. Shows how the model mix differs per project. Click a cell, project or model to list its sessions.</CardDescription>
           </CardHeader>
-          <CardContent>{matrix.data ? <Matrix data={matrix.data} labels={labels} /> : <Skeleton className="h-40" />}</CardContent>
+          <CardContent>{matrix.data ? <Matrix data={matrix.data} labels={labels} onFocus={(f) => applyFocus({ from: 'matrix', ...f })} /> : <Skeleton className="h-40" />}</CardContent>
         </Card>
         <Card className="lg:col-span-2">
           <CardHeader>
@@ -184,7 +226,7 @@ export function DashboardPage() {
         onDone={sessions.reload}
       />
 
-      <Card>
+      <Card ref={sessionsCard} className="scroll-mt-20">
         <CardHeader>
           <CardTitle>Sessions</CardTitle>
           <CardDescription>Sessions active in the selected range. Click a row to open its transcript.</CardDescription>
@@ -193,6 +235,7 @@ export function DashboardPage() {
           {sessions.data ? (
             <SessionTable
               sessions={sessions.data}
+              focus={tableFocus}
               vocabulary={vocabulary}
               labels={labels}
               onUpdate={updateSession}
@@ -282,7 +325,9 @@ function KpiRow({ usage, sessions }: { usage?: UsageResult; sessions?: Summary[]
   )
 }
 
-function Matrix({ data, labels }: { data: UsageResult; labels: Record<string, string> }) {
+type MatrixProps = { data: UsageResult; labels: Record<string, string>; onFocus: (f: { project?: string; model?: string }) => void }
+
+function Matrix({ data, labels, onFocus }: MatrixProps) {
   const { projects, models, cells, max } = useMemo(() => {
     const cells = new Map<string, number>()
     const pTot = new Map<string, number>()
@@ -306,7 +351,9 @@ function Matrix({ data, labels }: { data: UsageResult; labels: Record<string, st
             <th />
             {models.map((m) => (
               <th key={m} className="px-2 pb-1 text-left text-xs font-medium whitespace-nowrap text-muted-foreground">
-                {modelLabel(m, labels)}
+                <button className="hover:text-foreground hover:underline" onClick={() => onFocus({ model: m })}>
+                  {modelLabel(m, labels)}
+                </button>
               </th>
             ))}
           </tr>
@@ -314,7 +361,11 @@ function Matrix({ data, labels }: { data: UsageResult; labels: Record<string, st
         <tbody>
           {projects.map((p) => (
             <tr key={p}>
-              <td className="max-w-48 truncate pr-3 text-xs font-medium">{p}</td>
+              <td className="max-w-48 truncate pr-3 text-xs font-medium">
+                <button className="max-w-full truncate hover:underline" title={p} onClick={() => onFocus({ project: p })}>
+                  {p}
+                </button>
+              </td>
               {models.map((m) => {
                 const v = cells.get(`${p} · ${m}`) ?? 0
                 const t = max ? v / max : 0
@@ -323,13 +374,20 @@ function Matrix({ data, labels }: { data: UsageResult; labels: Record<string, st
                   <td
                     key={m}
                     title={`${p} · ${modelLabel(m, labels)}: ${usd(v)}`}
-                    className="h-9 min-w-20 rounded-sm px-2 text-right font-mono text-xs tabular-nums"
+                    className="h-9 min-w-20 rounded-sm p-0 text-right font-mono text-xs tabular-nums"
                     style={{
                       background: v ? `color-mix(in oklab, var(--sequential) ${pct}%, var(--card))` : 'var(--muted)',
                       color: v ? ink(pct) : undefined,
                     }}
                   >
-                    {v ? usd(v) : ''}
+                    {v > 0 && (
+                      <button
+                        className="size-full cursor-pointer rounded-sm px-2 text-right hover:ring-2 hover:ring-foreground/50 hover:ring-inset"
+                        onClick={() => onFocus({ project: p, model: m })}
+                      >
+                        {usd(v)}
+                      </button>
+                    )}
                   </td>
                 )
               })}

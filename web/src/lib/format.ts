@@ -18,6 +18,12 @@ export const duration = (seconds: number) => {
 export const dateTime = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
+// A usage bucket: "2026-10-30" (day) or "2026-10-30T14:00" (hour).
+export const bucketLabel = (b: string) => {
+  const day = new Date(`${b.slice(0, 10)}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return b.length > 10 ? `${day} ${b.slice(11)}` : day
+}
+
 export const time = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 

@@ -3,6 +3,7 @@ import { Bar, BarChart, CartesianGrid, Rectangle, XAxis, YAxis, type BarShapePro
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
 import { totalTokens, type UsageResult, type UsageRow } from '@/lib/api'
 import { tokens, usd } from '@/lib/format'
+import type { ChartFocus } from '@/lib/focus'
 import { OTHER } from '@/lib/palette'
 import { planSeries, type Grouping, type Plan } from '@/lib/series'
 import { useThemeContext } from '@/theme/provider'
@@ -17,23 +18,54 @@ export const formatMetric = (v: number, m: Metric) => (m === 'cost' ? usd(v) : m
 // 2px surface gap above each stacked segment (dataviz marks spec). Cut from the segment's
 // height rather than stroked in the card color, so thin bars on long ranges keep their width.
 const GAP = 2
-function Segment({ x, y, width, height, fill, radius }: BarShapeProps) {
+function Segment({ x, y, width, height, fill, radius, live }: BarShapeProps & { live: boolean }) {
   if (height <= GAP) return null
-  return <Rectangle x={x} y={y + GAP} width={width} height={height - GAP} fill={fill} radius={radius} />
+  return (
+    <Rectangle
+      x={x}
+      y={y + GAP}
+      width={width}
+      height={height - GAP}
+      fill={fill}
+      radius={radius}
+      className={live ? 'cursor-pointer hover:opacity-80' : undefined}
+    />
+  )
 }
 
 const MORE: Record<Metric, string> = { cost: 'higher cost', tokens: 'more tokens', output: 'more output tokens', sessions: 'more sessions' }
 
-type Props = { data: UsageResult; metric: Metric; hourly: boolean; grouping: Grouping; label: (group: string) => string }
+type Props = {
+  data: UsageResult
+  metric: Metric
+  hourly: boolean
+  grouping: Grouping
+  label: (group: string) => string
+  onFocus: (focus: ChartFocus) => void
+}
 
-export function UsageChart({ data, metric, hourly, grouping, label }: Props) {
+export function UsageChart({ data, metric, hourly, grouping, label, onFocus }: Props) {
   const { shown, chartMode } = useThemeContext()
-  const { rows, series, config, plan } = useMemo(() => {
+  const { rows, series, config, plan, liveSeries, liveBuckets, groupsOf } = useMemo(() => {
     const totals = new Map<string, number>()
     for (const r of data.rows) totals.set(r.group, (totals.get(r.group) ?? 0) + metricValue(r, metric))
     const plan = planSeries(totals, { grouping, mode: chartMode, chart: shown.chart, theme: shown.mode })
     const series = plan.series.map((s) => s.key)
     const keyOf = plan.keyOf
+
+    // Only rows with a transcript behind them can be drilled into: an all-archived segment
+    // (Sessions metric) has nothing to list.
+    const liveCells = new Set<string>()
+    const liveSeries = new Set<string>()
+    const liveBuckets = new Set<string>()
+    for (const r of data.rows) {
+      if (!r.sessionIds.length || metricValue(r, metric) <= 0) continue
+      liveCells.add(`${r.bucket}\0${keyOf(r.group)}`)
+      liveSeries.add(keyOf(r.group))
+      liveBuckets.add(r.bucket)
+    }
+    const groupsOf = (key: string) =>
+      key === OTHER ? [...totals].filter(([g, v]) => v > 0 && keyOf(g) === OTHER).map(([g]) => g) : [key]
 
     const byBucket = new Map<string, Record<string, number | string>>(data.buckets.map((b) => [b, { bucket: b }]))
     for (const r of data.rows) {
@@ -47,10 +79,13 @@ export function UsageChart({ data, metric, hourly, grouping, label }: Props) {
     // Recharts dataKeys can't contain dots/spaces safely, so map to s0..sN.
     const rows = [...byBucket.values()].map((row) => {
       const out: Record<string, number | string> = { bucket: row.bucket }
-      series.forEach((s, i) => (out[`s${i}`] = (row[s] as number) ?? 0))
+      series.forEach((s, i) => {
+        out[`s${i}`] = (row[s] as number) ?? 0
+        if (liveCells.has(`${row.bucket}\0${s}`)) out[`live:s${i}`] = 1
+      })
       return out
     })
-    return { rows, series, config, plan }
+    return { rows, series, config, plan, liveSeries, liveBuckets, groupsOf }
   }, [data, metric, label, grouping, chartMode, shown])
 
   const tick = (b: string) => {
@@ -66,7 +101,16 @@ export function UsageChart({ data, metric, hourly, grouping, label }: Props) {
   return (
     <div>
       <ChartContainer config={config} className="aspect-auto h-[300px] w-full">
-        <BarChart data={rows} margin={{ left: 4, right: 4, top: 8 }} barCategoryGap="20%">
+        <BarChart
+          data={rows}
+          margin={{ left: 4, right: 4, top: 8 }}
+          barCategoryGap="20%"
+          // A click in a column but off its segments focuses the whole bucket.
+          onClick={(s) => {
+            const bucket = s.activeLabel === undefined ? undefined : String(s.activeLabel)
+            if (bucket && liveBuckets.has(bucket)) onFocus({ bucket })
+          }}
+        >
           <CartesianGrid vertical={false} strokeOpacity={0.5} />
           <XAxis dataKey="bucket" tickLine={false} axisLine={false} tickFormatter={tick} minTickGap={16} />
           <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => formatMetric(v, metric)} />
@@ -94,13 +138,25 @@ export function UsageChart({ data, metric, hourly, grouping, label }: Props) {
               dataKey={`s${i}`}
               stackId="a"
               fill={`var(--color-s${i})`}
-              shape={Segment}
+              shape={(p: BarShapeProps) => <Segment {...p} live={!!p.payload?.[`live:s${i}`]} />}
               radius={i === series.length - 1 ? [4, 4, 0, 0] : 0}
+              onClick={(entry, _, e) => {
+                e.stopPropagation()
+                if (entry.payload?.[`live:s${i}`]) onFocus({ bucket: entry.payload.bucket, groups: groupsOf(series[i]) })
+              }}
             />
           ))}
         </BarChart>
       </ChartContainer>
-      {series.length > 1 && <Legend plan={plan} config={config} note={note(plan, grouping, metric, shown.mode)} />}
+      {series.length > 1 && (
+        <Legend
+          plan={plan}
+          config={config}
+          note={note(plan, grouping, metric, shown.mode)}
+          live={liveSeries}
+          onPick={(key) => onFocus({ groups: groupsOf(key) })}
+        />
+      )}
     </div>
   )
 }
@@ -116,16 +172,37 @@ function note(plan: Plan, grouping: Grouping, metric: Metric, mode: 'light' | 'd
 
 // Legend in rank order, text in text tokens; hierarchical charts group items under their
 // family or project so hue → group and shade → member read at a glance.
-function Legend({ plan, config, note }: { plan: Plan; config: ChartConfig; note: string | null }) {
+function Legend({
+  plan,
+  config,
+  note,
+  live,
+  onPick,
+}: {
+  plan: Plan
+  config: ChartConfig
+  note: string | null
+  live: Set<string>
+  onPick: (key: string) => void
+}) {
   const color = new Map(plan.series.map((s, i) => [s.key, { color: s.color, label: config[`s${i}`]?.label as string }]))
   const item = (key: string, prefix?: string) => {
     const c = color.get(key)
     if (!c) return null
     const text = prefix && c.label.startsWith(prefix) ? c.label.slice(prefix.length).replace(/^\s*·?\s*/, '') || c.label : c.label
-    return (
-      <span key={key} className="inline-flex items-center gap-1.5 text-foreground" title={c.label}>
+    const body = (
+      <>
         <span className="size-2.5 shrink-0 rounded-[2px]" style={{ background: c.color }} />
         {text}
+      </>
+    )
+    return live.has(key) ? (
+      <button key={key} className="inline-flex items-center gap-1.5 text-foreground hover:underline" title={c.label} onClick={() => onPick(key)}>
+        {body}
+      </button>
+    ) : (
+      <span key={key} className="inline-flex items-center gap-1.5 text-foreground" title={c.label}>
+        {body}
       </span>
     )
   }

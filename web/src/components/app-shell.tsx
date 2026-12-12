@@ -1,6 +1,7 @@
 import { Link, NavLink, Outlet } from 'react-router'
 import { Terminal } from 'lucide-react'
 import { ThemeMenu } from '@/theme/theme-menu'
+import { UploadButton } from '@/components/upload-dialog'
 
 export function AppShell() {
   return (
@@ -28,7 +29,8 @@ export function AppShell() {
               </NavLink>
             ))}
           </nav>
-          <div className="ml-auto">
+          <div className="ml-auto flex items-center gap-1">
+            <UploadButton />
             <ThemeMenu />
           </div>
         </div>

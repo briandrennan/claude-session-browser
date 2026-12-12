@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { CalendarIcon } from 'lucide-react'
 import type { DateRange } from 'react-day-picker'
@@ -9,6 +9,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { SessionTable } from '@/components/session-table'
+import { UPLOADS_CHANGED } from '@/components/upload-dialog'
 import { ClassifyButton } from '@/components/suggestion'
 import { formatMetric, UsageChart, type Metric } from '@/components/usage-chart'
 import { useFetch } from '@/hooks/use-fetch'
@@ -66,6 +67,13 @@ export function DashboardPage() {
   const shownGroup = usage.data?.group ?? group
   const matrix = useFetch(() => api.usage(range, 'project_model'), [range])
   const sessions = useFetch(() => api.sessions(range), [range])
+  const reloadSessions = sessions.reload
+  useEffect(() => {
+    window.addEventListener(UPLOADS_CHANGED, reloadSessions)
+    return () => window.removeEventListener(UPLOADS_CHANGED, reloadSessions)
+  }, [reloadSessions])
+  // Uploaded sessions are someone else's: listed in the table, left out of your own stats.
+  const own = useMemo(() => sessions.data?.filter((s) => !s.uploaded), [sessions.data])
   const [vocab, setVocab] = useState<string[]>()
   const vocabulary = vocab ?? meta.data?.tags ?? []
   const labels = meta.data?.modelLabels ?? {}
@@ -82,7 +90,7 @@ export function DashboardPage() {
     [shownGroup, labels],
   )
 
-  const archivedCount = sessions.data?.filter((s) => s.archived).length ?? 0
+  const archivedCount = own?.filter((s) => s.archived).length ?? 0
 
   const updateSession = (id: string, patch: Partial<Summary>) =>
     sessions.setData((list) => list?.map((s) => (s.id === id ? { ...s, ...patch } : s)))
@@ -118,7 +126,7 @@ export function DashboardPage() {
         </ToggleGroup>
       </div>
 
-      <KpiRow usage={usage.data?.data} sessions={sessions.data} />
+      <KpiRow usage={usage.data?.data} sessions={own} />
 
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
@@ -173,12 +181,12 @@ export function DashboardPage() {
             <CardTitle>Friction signals</CardTitle>
             <CardDescription>Where time and tokens were likely wasted in this range</CardDescription>
           </CardHeader>
-          <CardContent>{sessions.data ? <Friction sessions={sessions.data} /> : <Skeleton className="h-40" />}</CardContent>
+          <CardContent>{own ? <Friction sessions={own} /> : <Skeleton className="h-40" />}</CardContent>
         </Card>
       </div>
 
       <TagBreakdown
-        sessions={sessions.data ?? []}
+        sessions={own ?? []}
         classifier={meta.data?.classifier}
         onClassify={() => api.classify({ from: range.from.toISOString(), to: range.to.toISOString() })}
         onDone={sessions.reload}

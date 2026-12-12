@@ -10,7 +10,10 @@ export type Usage = {
 }
 
 export type Summary = {
+  // A unique reference for URLs and API calls: the bare session id, or "<source>:<id>" for
+  // uploaded sessions and ids shared by several sources. sessionId is the bare id.
   id: string
+  sessionId: string
   source: string
   project: string
   cwd: string
@@ -37,6 +40,7 @@ export type Summary = {
   tags: string[]
   note?: string
   archived?: boolean
+  uploaded?: boolean
   suggestion?: Suggestion
 }
 
@@ -240,6 +244,67 @@ export type Meta = {
   modelLabels: Record<string, string>
   classifier: ClassifierStatus
   pricingCheck?: PricingCheck
+  uploads: UploadsMeta
+}
+
+export type UploadsMeta = { enabled: boolean; maxUpload?: number; maxUnpacked?: number; ttlSeconds?: number; count?: number }
+
+export type Upload = {
+  id: string
+  name: string
+  file: string
+  format: string
+  created: string
+  expires: string
+  files: number
+  bytes: number
+  skipped: number
+  sources: string[]
+  sessions: Summary[]
+}
+
+export type RedactionRule = {
+  find: string
+  replace: string
+  regex?: boolean
+  ignoreCase?: boolean
+  wholeWord?: boolean
+  scope?: 'all' | 'prompts'
+}
+
+export type PromptEdit = { uuid: string; text: string; remove?: boolean }
+
+// What to redact from an export. The empty object redacts nothing.
+export type RedactionSpec = {
+  strict?: boolean
+  prompts?: boolean
+  responses?: boolean
+  thinking?: boolean
+  toolInput?: boolean
+  toolOutput?: boolean
+  context?: boolean
+  titles?: boolean
+  notes?: boolean
+  rules?: RedactionRule[]
+  promptEdits?: PromptEdit[]
+}
+
+export type ExportFormat = 'zip' | 'tar' | 'tgz'
+
+export type ExportRequest = {
+  format: ExportFormat
+  name?: string
+  redaction: RedactionSpec
+  sessions: { id: string; redaction?: RedactionSpec; promptEdits?: PromptEdit[] }[]
+}
+
+export type ExportTicket = { url: string; filename: string; sessions: number; skipped: { id: string; title?: string; reason: string }[] }
+
+export type Prompt = { uuid: string; t: string; text: string; images?: number }
+
+export type RedactionPreview = {
+  stats: { ruleMatches: number[]; promptEdits: number; linesChanged: number; linesDropped: number }
+  prompts: Prompt[]
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
@@ -264,22 +329,22 @@ const rangeParams = (r: Range) => `from=${encodeURIComponent(r.from.toISOString(
 export const api = {
   meta: () => req<Meta>('/api/meta'),
   sessions: (r: Range) => req<Summary[]>(`/api/sessions?${rangeParams(r)}`),
-  session: (id: string) => req<SessionDetail>(`/api/sessions/${id}`),
-  toolCall: (id: string, toolId: string) => req<ToolCallFull>(`/api/sessions/${id}/tools/${encodeURIComponent(toolId)}`),
+  session: (id: string) => req<SessionDetail>(`/api/sessions/${enc(id)}`),
+  toolCall: (id: string, toolId: string) => req<ToolCallFull>(`/api/sessions/${enc(id)}/tools/${encodeURIComponent(toolId)}`),
   searchTools: (id: string, q: SearchQuery, signal?: AbortSignal) => {
     const p = new URLSearchParams({ q: q.q })
     if (q.engine) p.set('engine', q.engine)
     if (q.case) p.set('case', q.case)
     if (q.scope) p.set('scope', q.scope)
     if (q.literal !== undefined) p.set('literal', q.literal ? '1' : '0')
-    return req<SearchResult>(`/api/sessions/${id}/search?${p}`, { signal })
+    return req<SearchResult>(`/api/sessions/${enc(id)}/search?${p}`, { signal })
   },
   usage: (r: Range, group: string) =>
     req<UsageResult>(`/api/usage?${rangeParams(r)}&group=${group}&tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`),
   setEnrichment: (id: string, tags: string[], note = '') =>
-    req<{ tags: string[]; note: string; suggestion?: Suggestion }>(`/api/sessions/${id}/enrichment`, json('PUT', { tags, note })),
+    req<{ tags: string[]; note: string; suggestion?: Suggestion }>(`/api/sessions/${enc(id)}/enrichment`, json('PUT', { tags, note })),
   resolveSuggestion: (id: string, action: 'accept' | 'dismiss') =>
-    req<{ tags: string[]; note: string; suggestion?: Suggestion }>(`/api/sessions/${id}/suggestion/${action}`, { method: 'POST' }),
+    req<{ tags: string[]; note: string; suggestion?: Suggestion }>(`/api/sessions/${enc(id)}/suggestion/${action}`, { method: 'POST' }),
   classify: (body: { ids?: string[]; from?: string; to?: string }) =>
     req<{ queued: number; status: ClassifierStatus }>('/api/classify', json('POST', body)),
   classifyStatus: () => req<ClassifierStatus>('/api/classify'),
@@ -287,6 +352,52 @@ export const api = {
   checkPricing: () => req<PricingCheck>('/api/pricing/check', { method: 'POST' }),
   addTag: (tag: string) => req<string[]>('/api/tags', json('POST', { tag })),
   deleteTag: (tag: string) => req<string[]>(`/api/tags/${encodeURIComponent(tag)}`, { method: 'DELETE' }),
+  prompts: (id: string) => req<Prompt[]>(`/api/sessions/${enc(id)}/prompts`),
+  previewRedaction: (id: string, spec: RedactionSpec) => req<RedactionPreview>(`/api/sessions/${enc(id)}/redaction-preview`, json('POST', spec)),
+  createExport: (body: ExportRequest) => req<ExportTicket>('/api/exports', json('POST', body)),
+  uploads: () => req<Upload[]>('/api/uploads'),
+  deleteUpload: (id: string) => fetch(`/api/uploads/${enc(id)}`, { method: 'DELETE' }).then((r) => {
+    if (!r.ok && r.status !== 404) throw new Error(`${r.status} ${r.statusText}`)
+  }),
+  upload,
+}
+
+// Session refs can hold ':' (uploads); keep each one a single path segment.
+const enc = (id: string) => encodeURIComponent(id)
+
+// upload sends the file as the raw request body (XHR, for progress events).
+function upload(file: File, onProgress?: (fraction: number) => void, signal?: AbortSignal) {
+  return new Promise<Upload>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api/uploads')
+    xhr.setRequestHeader('X-Filename', file.name)
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total)
+    xhr.onload = () => {
+      let body: { error?: string } = {}
+      try {
+        body = JSON.parse(xhr.responseText)
+      } catch {
+        /* not JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as Upload)
+      else reject(new Error(body.error ?? `${xhr.status} ${xhr.statusText}`))
+    }
+    xhr.onerror = () => reject(new Error('upload failed (network error)'))
+    xhr.onabort = () => reject(new DOMException('aborted', 'AbortError'))
+    signal?.addEventListener('abort', () => xhr.abort())
+    xhr.send(file)
+  })
+}
+
+// download starts a prepared export; the browser streams it straight to disk.
+export function download(ticket: ExportTicket) {
+  const a = document.createElement('a')
+  a.href = ticket.url
+  a.download = ticket.filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
 }
 
 export const totalTokens = (u: Usage) => u.input + u.output + u.cacheRead + u.cacheWrite5m + u.cacheWrite1h

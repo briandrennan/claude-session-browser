@@ -28,7 +28,10 @@ export const slug = (s: string) =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 80)
 
-export const sessionHref = (id: string, title: string) => `/sessions/${id}?${slug(title)}`
+export const sessionHref = (id: string, title: string) => `/sessions/${encodeURIComponent(id)}?${slug(title)}`
+
+export const bytes = (n: number) =>
+  n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(0)} KB` : `${n} B`
 
 // "claude-opus-5-5" -> "Opus 5.5" using the server's pricing labels, longest prefix wins.
 export function modelLabel(model: string, labels: Record<string, string>) {

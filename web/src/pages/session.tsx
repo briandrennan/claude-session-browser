@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router'
-import { AlertTriangle, ArrowLeft, Bot, ChevronDown, ChevronRight, Info, OctagonAlert } from 'lucide-react'
+import { Link, useNavigate, useParams } from 'react-router'
+import { AlertTriangle, ArrowLeft, Bot, ChevronDown, ChevronRight, Download, Info, OctagonAlert, SlidersHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -8,6 +8,8 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { exportSummary, FORMATS, runExport, type ExportPageState } from '@/lib/export'
 import { ClassifyButton, SuggestionReview } from '@/components/suggestion'
 import { TagEditor } from '@/components/tag-editor'
 import { Collapsible, StatusDot, ToolCallDetail } from '@/components/tool-call'
@@ -96,7 +98,10 @@ function SessionView({ id }: { id: string }) {
         <Link to="/" className="inline-flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
           <ArrowLeft className="size-4" /> All sessions
         </Link>
-        <h1 className="text-2xl font-semibold tracking-tight">{s.title}</h1>
+        <div className="flex flex-wrap items-start gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight">{s.title}</h1>
+          {!s.archived && <ExportMenu session={s} />}
+        </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
           <span>{s.project}</span>
           {s.gitBranch && <span className="font-mono text-xs">⎇ {s.gitBranch}</span>}
@@ -104,7 +109,12 @@ function SessionView({ id }: { id: string }) {
           <span>{duration(s.activeSeconds)} active</span>
           {s.version && <span className="font-mono text-xs">v{s.version}</span>}
           <span className="font-mono text-xs">{s.source}</span>
-          <span className="font-mono text-xs">{s.id}</span>
+          <span className="font-mono text-xs">{s.sessionId}</span>
+          {s.uploaded && (
+            <Badge variant="outline" className="font-normal" title="Uploaded for analysis; deleted when the upload expires">
+              uploaded
+            </Badge>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <TagEditor
@@ -114,7 +124,7 @@ function SessionView({ id }: { id: string }) {
             onChange={(tags) => detail.setData((x) => x && { ...x, summary: { ...x.summary, tags } })}
             onVocabulary={setVocab}
           />
-          {d.suggestion?.status !== 'pending' && (
+          {d.suggestion?.status !== 'pending' && !s.uploaded && (
             <ClassifyButton
               label={d.suggestion ? 'Re-suggest tags' : 'Suggest tags'}
               status={meta.data?.classifier}
@@ -890,4 +900,43 @@ function Insights({ insights, onJump }: { insights: Insight[]; onJump: (uuid: st
 
 function Empty({ text }: { text: string }) {
   return <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">{text}</div>
+}
+
+// ExportMenu exports this session: a full transcript in one click, or with redaction and
+// prompt edits on the export page.
+function ExportMenu({ session }: { session: SessionDetail['summary'] }) {
+  const navigate = useNavigate()
+  const [msg, setMsg] = useState<{ ok: boolean; text: string }>()
+  const quick = async (format: (typeof FORMATS)[number]['value']) => {
+    setMsg(undefined)
+    try {
+      setMsg({ ok: true, text: exportSummary(await runExport({ format, redaction: {}, sessions: [{ id: session.id }] })) })
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message })
+    }
+  }
+  return (
+    <div className="ml-auto flex items-center gap-2">
+      {msg && <span className={cn('text-xs', msg.ok ? 'text-muted-foreground' : 'text-destructive')}>{msg.text}</span>}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="sm">
+            <Download /> Export
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuLabel className="font-normal text-muted-foreground">Full transcript</DropdownMenuLabel>
+          {FORMATS.map((f) => (
+            <DropdownMenuItem key={f.value} onSelect={() => quick(f.value)}>
+              <Download /> <span className="font-mono">{f.label}</span>
+            </DropdownMenuItem>
+          ))}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => navigate('/export', { state: { sessions: [session] } satisfies ExportPageState })}>
+            <SlidersHorizontal /> Redact or edit prompts…
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
 }

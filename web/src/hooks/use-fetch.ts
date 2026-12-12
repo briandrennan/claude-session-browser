@@ -18,5 +18,6 @@ export function useFetch<T>(fn: () => Promise<T>, deps: unknown[]) {
       live = false
     }
   }, [run, nonce])
-  return { data, error, loading, reload: () => setNonce((n) => n + 1), setData }
+  const reload = useCallback(() => setNonce((n) => n + 1), [])
+  return { data, error, loading, reload, setData }
 }

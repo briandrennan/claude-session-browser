@@ -50,6 +50,54 @@ titles, and drops prompts, responses, thinking and tool input/output (the allowl
 `internal/export/export.go`). Add the folder to `team_dirs` and every person appears as a
 source; the dashboard gains a *Person* grouping.
 
+## Uploading and exporting sessions
+
+Sessions can be shared for teaching and review: export them from the browser, and upload an
+export (or anyone's transcripts) into another browser to analyse them.
+
+**Upload** (header button): a `.zip`, `.tar` or `.tar.gz` of transcripts — a whole `~/.claude`
+folder, just `projects/`, one project folder, an export from this browser — or a single `.jsonl`.
+Uploaded sessions are listed with an *uploaded* badge (source `upload:<name>`), and are left out
+of your usage charts, KPIs and friction stats, and of tag suggestions (which cost API calls).
+Uploads are **temporary**: they live in a per-run folder under the system temp directory, are
+deleted after `uploads.ttl` (24h), when you delete them, and when the server stops; folders
+left by a crashed run are removed on the next start. Tags and notes on uploaded sessions live
+in memory only (an export's tags and notes are restored on upload). Unpacking is defensive:
+only `.jsonl`, `.meta.json` and `sessions-index.json` files are kept, entries with absolute or
+`..` paths fail the upload, links and other non-regular files are skipped, and the size and
+file count are capped (1 GB upload, 5 GB unpacked by default).
+
+**Export** a session from its page (one click for a full transcript, or *Redact or edit
+prompts…*), or several from the session table (tick rows, or export every row the filters
+show):
+
+- *Export all with one redaction…* applies one set of redaction settings to every session.
+- *Redact per session…* opens the export page: shared settings, and per session either the
+  shared settings or its own, plus prompt edits.
+
+An export is one archive: `<name>/csb-export.yml` (titles, projects, tags, notes, and what was
+redacted, never the rules' text) plus `<name>/<source>/projects/<project>/<id>.jsonl` with each
+session's subagents, so uploading it shows the same sessions again.
+
+Exports are full transcripts by default. Redaction is as light or heavy as you like:
+
+| Option | Effect |
+| --- | --- |
+| Categories | Replace prompts, responses, thinking, tool input, tool output, injected context (memory files, system reminders, attachments, hook output, compaction summaries), titles, and/or tags & notes with `[redacted N chars]`. Tool input keeps file paths, skill names and subagent types so the session still analyses. |
+| Metrics only | The `csb export -redact` allowlist: usage, models, tool names, skills, subagent types, file paths and titles; every other field, including ones future Claude Code versions add, is dropped. |
+| Find & replace | Plain text or Go RE2 regex, ignore case, whole word. Scope *Prompts* touches only what was typed; *All text* touches every text value, including paths, the working directory and the project folder name (to anonymise usernames). A word list adds one whole-word rule per word (e.g. foul language). |
+| Prompt edits | Rewrite or remove any prompt the person typed. Verbatim copies of the original elsewhere (queue and last-prompt lines, snapshots, subagent briefs quoting it) are replaced too. |
+
+*Preview as exported* runs the redaction on the server and shows the resulting prompts and how
+often each rule matched.
+
+The API, for scripting: `POST /api/exports` with `{"format":"zip|tar|tgz","name":"…","redaction":{…},
+"sessions":[{"id":"…","redaction":{…},"promptEdits":[{"uuid":"…","text":"…"}]}]}` returns a
+download `url` (valid 15 minutes); `POST /api/uploads` takes the archive as the raw body with its
+file name in `X-Filename`. State-changing API requests sent by a browser from another site are
+refused (`Sec-Fetch-Site`/`Origin` check); the server has no login, so keep `listen` on
+127.0.0.1 unless the machine is trusted.
+
 ## Tag suggestions
 
 With `ANTHROPIC_API_KEY` set (or after `ant auth login`), Claude Haiku 5.5 proposes 1-3 tags
@@ -79,6 +127,9 @@ US-only inference (`inference_geo: us`, ×1.1) are applied per response.
 - `pricing_file`: the time-versioned price table (see above).
 - `classifier`: model, `auto`, and `min_idle` for tag suggestions.
 - `search.engine`: `auto` (default), `rg` or `go`; see "Searching tool calls".
+- `uploads`: `enabled` (default true), `dir` (default `<temp>/csb-uploads`), `ttl` (24h),
+  `max_upload` (1 GiB), `max_unpacked` (5 GiB) and `max_files` (100000); see "Uploading and
+  exporting sessions".
 
 ### Searching tool calls
 

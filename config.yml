@@ -30,3 +30,11 @@ classifier:
 # when `rg` is on PATH and falls back to Go's regexp; "go" forces the built-in engine.
 #search:
 #  engine: auto     # auto | rg | go
+
+# Sessions uploaded through the UI are temporary: kept under dir (default: the system temp
+# directory), deleted after ttl and when the server stops.
+#uploads:
+#  enabled: true
+#  ttl: 24h
+#  max_upload: 1073741824     # bytes (1 GiB)
+#  max_unpacked: 5368709120   # bytes (5 GiB)

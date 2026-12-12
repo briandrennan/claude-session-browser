@@ -1,18 +1,22 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { ArrowDown, ArrowUp, Filter, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, Download, Filter, Search, SlidersHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { ExportAllDialog } from '@/components/export-dialog'
+import type { ExportPageState } from '@/lib/export'
 import { SuggestionReview } from '@/components/suggestion'
 import { TagEditor } from '@/components/tag-editor'
 import type { Summary } from '@/lib/api'
@@ -41,6 +45,8 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
     source: new Set(),
   })
   const [limit, setLimit] = useState(50)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [exporting, setExporting] = useState(false)
 
   const options = useMemo(
     () => ({
@@ -80,6 +86,18 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
       return { ...f, [k]: next }
     })
   const activeFilters = Object.values(filters).reduce((a, s) => a + s.size, 0)
+
+  // Export acts on the ticked rows, or on every row the filters show.
+  const picked = sessions.filter((s) => selected.has(s.id))
+  const target = picked.length ? picked : rows
+  const allTicked = rows.length > 0 && rows.every((s) => selected.has(s.id))
+  const tick = (id: string) =>
+    setSelected((cur) => {
+      const next = new Set(cur)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   const Head = ({ k, children, className }: { k: SortKey; children: React.ReactNode; className?: string }) => (
     <TableHead className={className}>
@@ -137,13 +155,50 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
           </Button>
         )}
         <span className="ml-auto text-xs text-muted-foreground">
+          {picked.length > 0 && (
+            <>
+              {picked.length} selected ·{' '}
+              <button className="underline" onClick={() => setSelected(new Set())}>
+                clear
+              </button>{' '}
+              ·{' '}
+            </>
+          )}
           {rows.length} of {sessions.length} sessions
         </span>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="sm" disabled={!target.length}>
+              <Download /> Export
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuLabel className="font-normal text-muted-foreground">
+              {picked.length ? `${picked.length} selected` : `All ${rows.length} shown`}
+            </DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => setExporting(true)}>
+              <Download /> Export all with one redaction…
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => navigate('/export', { state: { sessions: target.filter((s) => !s.archived) } satisfies ExportPageState })}
+            >
+              <SlidersHorizontal /> Redact per session…
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {exporting && <ExportAllDialog open={exporting} onOpenChange={setExporting} sessions={target} />}
       </div>
       <div className="overflow-x-auto rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow>
+              <TableHead className="w-8">
+                <Checkbox
+                  aria-label="Select all shown sessions"
+                  checked={allTicked}
+                  onCheckedChange={() => setSelected(allTicked ? new Set() : new Set(rows.map((s) => s.id)))}
+                />
+              </TableHead>
               <Head k="start">Date</Head>
               <Head k="title">Session</Head>
               <Head k="project">Project</Head>
@@ -158,7 +213,10 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
           </TableHeader>
           <TableBody>
             {rows.slice(0, limit).map((s) => (
-              <TableRow key={`${s.source}/${s.id}`} className="cursor-pointer" onClick={() => navigate(sessionHref(s.id, s.title))}>
+              <TableRow key={s.id} className="cursor-pointer" onClick={() => navigate(sessionHref(s.id, s.title))}>
+                <TableCell onClick={(e) => e.stopPropagation()}>
+                  <Checkbox aria-label="Select session" checked={selected.has(s.id)} onCheckedChange={() => tick(s.id)} />
+                </TableCell>
                 <TableCell className="font-mono text-xs whitespace-nowrap text-muted-foreground">{dateTime(s.start)}</TableCell>
                 <TableCell className="max-w-[22rem]">
                   <div className="flex items-center gap-1.5">
@@ -166,6 +224,11 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
                     {s.archived && (
                       <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground" title="Transcript deleted by Claude Code; rebuilt from prompt history">
                         archived
+                      </Badge>
+                    )}
+                    {s.uploaded && (
+                      <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground" title={`Uploaded (${s.source}); temporary`}>
+                        uploaded
                       </Badge>
                     )}
                   </div>
@@ -224,7 +287,7 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
             ))}
             {!rows.length && (
               <TableRow>
-                <TableCell colSpan={10} className="h-24 text-center text-muted-foreground">
+                <TableCell colSpan={11} className="h-24 text-center text-muted-foreground">
                   No sessions match.
                 </TableCell>
               </TableRow>

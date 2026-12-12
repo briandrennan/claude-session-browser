@@ -21,6 +21,7 @@ import (
 	"github.com/bdrennan/claude-session-browser/internal/export"
 	"github.com/bdrennan/claude-session-browser/internal/server"
 	"github.com/bdrennan/claude-session-browser/internal/sessions"
+	"github.com/bdrennan/claude-session-browser/internal/uploads"
 	"github.com/bdrennan/claude-session-browser/web"
 )
 
@@ -88,7 +89,16 @@ func main() {
 		es := openStore()
 		runner := classify.NewRunner(classify.New(cfg.Classifier.Model, ix.Prices), ix, es, cfg.Classifier.Auto, cfg.Classifier.MinIdle)
 		go runner.Run(ctx)
-		srv := server.New(cfg, ix, es, runner, web.Dist())
+		var up *uploads.Manager
+		if cfg.Uploads.On() {
+			if up, err = uploads.New(cfg.Uploads); err != nil {
+				log.Fatal(err)
+			}
+			defer up.Close()
+			ix.SetExtraSources(up.Sources)
+			go up.Run(ctx.Done(), func() { _ = ix.Refresh(0) })
+		}
+		srv := server.New(cfg, ix, es, runner, web.Dist(), up)
 		go srv.CheckPricingDaily(ctx)
 		hs := &http.Server{Addr: cfg.Listen, Handler: srv.Handler()}
 		go func() {
@@ -97,6 +107,9 @@ func main() {
 		}()
 		log.Printf("session browser on http://%s (%d sources)", cfg.Listen, len(cfg.AllSources()))
 		if err := hs.ListenAndServe(); err != http.ErrServerClosed {
+			if up != nil {
+				up.Close()
+			}
 			log.Fatal(err)
 		}
 	case "list":

@@ -41,6 +41,10 @@ type Index struct {
 	lastRun time.Time
 	refresh sync.Mutex
 
+	extra     func() []config.Source // uploaded sources
+	ephemeral map[string]bool        // source names that are uploads
+	idCount   map[string]int         // non-upload sessions per bare id, for refs
+
 	pricesMod  time.Time
 	archiveSig map[string]string // by source name
 	archived   map[string]*entry // by "<source>/<id>"
@@ -49,6 +53,22 @@ type Index struct {
 func NewIndex(cfg *config.Config) (*Index, error) {
 	ix := &Index{cfg: cfg, parser: &Parser{}, entries: map[string]*entry{}}
 	return ix, ix.reloadPrices()
+}
+
+// SetExtraSources adds sources (uploads) to every refresh.
+func (ix *Index) SetExtraSources(f func() []config.Source) {
+	ix.refresh.Lock()
+	ix.extra = f
+	ix.refresh.Unlock()
+}
+
+// Sources returns the configured sources plus uploaded ones.
+func (ix *Index) Sources() []config.Source {
+	src := ix.cfg.AllSources()
+	if ix.extra != nil {
+		src = append(src, ix.extra()...)
+	}
+	return src
 }
 
 // Prices returns the price table currently in use.
@@ -98,7 +118,11 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 	}
 	var jobs []job
 	found := map[string]bool{}
-	sources := ix.cfg.AllSources()
+	sources := ix.Sources()
+	ephemeral := map[string]bool{}
+	for _, src := range sources {
+		ephemeral[src.Name] = src.Ephemeral
+	}
 	for _, src := range sources {
 		mains, _ := filepath.Glob(filepath.Join(src.Path, "projects", "*", "*.jsonl"))
 		legacy := map[string][]string{}
@@ -191,6 +215,13 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 		}
 	}
 	ix.dedupe()
+	ix.ephemeral = ephemeral
+	ix.idCount = map[string]int{}
+	for _, e := range ix.entries {
+		if !ephemeral[e.source] {
+			ix.idCount[e.summary.ID]++
+		}
+	}
 	ix.mu.Unlock()
 	ix.lastRun = time.Now()
 	if len(jobs) > 0 {
@@ -236,6 +267,16 @@ func (ix *Index) loadArchives(sources []config.Source, found map[string]bool) ma
 		}
 		for k, e := range loadArchived(src.Name, src.Path, live) {
 			ix.archived[k] = e
+		}
+	}
+	present := map[string]bool{}
+	for _, src := range sources {
+		present[src.Name] = true
+	}
+	for k, e := range ix.archived {
+		if !present[e.source] {
+			delete(ix.archived, k)
+			delete(ix.archiveSig, e.source)
 		}
 	}
 	out := make(map[string]*entry, len(ix.archived))
@@ -314,32 +355,117 @@ func (ix *Index) Summaries(from, to time.Time) []Summary {
 		if !from.IsZero() && s.End.Before(from) {
 			continue
 		}
-		out = append(out, s)
+		out = append(out, ix.decorate(e, s))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Start.After(out[j].Start) })
 	return out
 }
 
-// Detail parses the full transcript for a session id (with or without source prefix).
-func (ix *Index) Detail(id string) (*Detail, error) {
-	ix.mu.RLock()
-	var e *entry
-	for k, v := range ix.entries {
-		if k == id || v.summary.ID == id {
-			e = v
-			break
-		}
-	}
-	parser := ix.parser
-	ix.mu.RUnlock()
+// Detail parses the full transcript for a session ref (see Summary.Ref).
+func (ix *Index) Detail(ref string) (*Detail, error) {
+	e := ix.lookup(ref)
 	if e == nil {
 		return nil, os.ErrNotExist
 	}
+	ix.mu.RLock()
+	parser := ix.parser
+	ix.mu.RUnlock()
+	var d *Detail
 	if e.path == "" {
-		return archivedDetail(e), nil
+		d = archivedDetail(e)
+	} else {
+		var err error
+		if d, _, err = parser.Parse(e.path, e.source, e.extra); err != nil {
+			return nil, err
+		}
 	}
-	d, _, err := parser.Parse(e.path, e.source, e.extra)
-	return d, err
+	ix.mu.RLock()
+	d.Summary = ix.decorate(e, d.Summary)
+	ix.mu.RUnlock()
+	return d, nil
+}
+
+// decorate fills a summary's Ref and Uploaded fields; ix.mu must be held. Configured
+// sessions keep their bare id unless another configured source has the same one.
+func (ix *Index) decorate(e *entry, s Summary) Summary {
+	s.Uploaded = ix.ephemeral[e.source]
+	s.Ref = s.ID
+	// Uploads are always qualified, so links to your own sessions never change.
+	if s.Uploaded || ix.idCount[s.ID] > 1 {
+		s.Ref = e.source + ":" + s.ID
+	}
+	return s
+}
+
+// lookup resolves a session ref: "<source>:<id>", "<source>/<id>", or a bare id. A bare
+// id shared by several sessions resolves to a configured source before an uploaded one,
+// then to the first source by name, so it is stable.
+func (ix *Index) lookup(ref string) *entry {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	if e := ix.entries[ref]; e != nil {
+		return e
+	}
+	if i := strings.LastIndexByte(ref, ':'); i > 0 {
+		if e := ix.entries[ref[:i]+"/"+ref[i+1:]]; e != nil {
+			return e
+		}
+	}
+	var best *entry
+	for _, e := range ix.entries {
+		if e.summary.ID != ref {
+			continue
+		}
+		if best == nil || ix.ephemeral[best.source] && !ix.ephemeral[e.source] ||
+			ix.ephemeral[best.source] == ix.ephemeral[e.source] && e.source < best.source {
+			best = e
+		}
+	}
+	return best
+}
+
+// Summary returns the summary of a session ref.
+func (ix *Index) Summary(ref string) (Summary, bool) {
+	e := ix.lookup(ref)
+	if e == nil {
+		return Summary{}, false
+	}
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.decorate(e, e.summary), true
+}
+
+// SessionFiles are the files of one session on disk.
+type SessionFiles struct {
+	Summary   Summary
+	SourceDir string   // the source root, which holds projects/
+	Main      string   // main transcript
+	Agents    []string // subagent transcripts
+}
+
+// Files returns the transcript files of a session. Archived sessions have none.
+func (ix *Index) Files(ref string) (*SessionFiles, error) {
+	e := ix.lookup(ref)
+	if e == nil {
+		return nil, os.ErrNotExist
+	}
+	ix.mu.RLock()
+	sum := ix.decorate(e, e.summary)
+	ix.mu.RUnlock()
+	out := &SessionFiles{Summary: sum, Main: e.path}
+	if e.path == "" {
+		return out, nil
+	}
+	for _, src := range ix.Sources() {
+		if src.Name == e.source {
+			out.SourceDir = src.Path
+		}
+	}
+	if out.SourceDir == "" {
+		return nil, os.ErrNotExist
+	}
+	out.Agents = agentFiles(e.path, e.extra)
+	return out, nil
 }
 
 // ToolCall returns the unclipped input and result of one tool call, searching the
@@ -410,7 +536,10 @@ type UsageQuery struct {
 	Bucket   string // "hour" or "day"
 	Group    string // project, model, project_model, source, tag
 	Loc      *time.Location
-	TagsOf   func(sessionID string) []string
+	TagsOf   func(s Summary) []string
+	// Uploads includes uploaded sessions; they are left out by default so that someone
+	// else's sessions don't count toward your own usage.
+	Uploads bool
 }
 
 type UsageRow struct {
@@ -446,6 +575,9 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 	ix.mu.RLock()
 	var first time.Time
 	for _, e := range ix.entries {
+		if ix.ephemeral[e.source] && !q.Uploads {
+			continue
+		}
 		for _, p := range e.points {
 			if first.IsZero() || p.Time.Before(first) {
 				first = p.Time
@@ -471,6 +603,9 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 	sessions := map[key]map[string]bool{}
 	ix.mu.RLock()
 	for _, e := range ix.entries {
+		if ix.ephemeral[e.source] && !q.Uploads {
+			continue
+		}
 		groups := func(model string) []string {
 			switch q.Group {
 			case "model":
@@ -482,7 +617,7 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 			case "tag":
 				var tags []string
 				if q.TagsOf != nil {
-					tags = q.TagsOf(e.summary.ID)
+					tags = q.TagsOf(e.summary)
 				}
 				if len(tags) == 0 {
 					return []string{"(untagged)"}
@@ -507,7 +642,7 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 				}
 				r.Cost += p.CostUSD
 				r.Usage.Add(p.Usage)
-				sessions[k][e.summary.ID] = true
+				sessions[k][e.source+"/"+e.summary.ID] = true
 			}
 		}
 	}

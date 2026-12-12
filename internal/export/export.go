@@ -3,9 +3,6 @@
 package export
 
 import (
-	"bufio"
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -15,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/bdrennan/claude-session-browser/internal/redact"
 )
 
 type Options struct {
@@ -148,130 +147,13 @@ func copyFile(src, dst string, redact bool) (int64, error) {
 	return n, os.Rename(tmp, dst)
 }
 
-// Redaction is allowlist-based so fields added by future Claude Code versions are
-// dropped by default. Only these line types are kept…
-var keptTypes = map[string]bool{"user": true, "assistant": true, "attachment": true, "system": true, "ai-title": true, "custom-title": true, "summary": true}
+var strict = redact.Spec{Strict: true}
 
-// …with only these top-level fields (message, content, attachment and
-// toolUseResult are rebuilt below).
-var keptKeys = map[string]bool{
-	"type": true, "uuid": true, "parentUuid": true, "timestamp": true, "sessionId": true, "agentId": true,
-	"isSidechain": true, "isMeta": true, "isCompactSummary": true, "isApiErrorMessage": true, "cwd": true,
-	"gitBranch": true, "version": true, "entrypoint": true, "subtype": true, "userType": true,
-	"aiTitle": true, "customTitle": true, "summary": true, "requestId": true,
-}
-
-var keptMessageKeys = map[string]bool{"id": true, "role": true, "model": true, "usage": true, "stop_reason": true, "type": true}
-
-// Tool input keys kept in redacted exports: enough to attribute skills, agents and memory files.
-var keptInputKeys = map[string]bool{"skill": true, "subagent_type": true, "description": true, "model": true, "run_in_background": true, "file_path": true}
-
+// redactStream writes the metrics-only (strict) redaction of a transcript.
 func redactStream(r io.Reader, w io.Writer) (int64, error) {
-	br := bufio.NewReaderSize(r, 1<<20)
-	bw := bufio.NewWriter(w)
-	var n int64
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
-			var m map[string]any
-			if json.Unmarshal(line, &m) == nil {
-				if typ, _ := m["type"].(string); keptTypes[typ] {
-					b, _ := json.Marshal(redactLine(m))
-					k, werr := bw.Write(append(b, '\n'))
-					n += int64(k)
-					if werr != nil {
-						return n, werr
-					}
-				}
-			}
-		}
-		if err == io.EOF {
-			return n, bw.Flush()
-		}
-		if err != nil {
-			return n, err
-		}
+	rd, err := redact.New(strict)
+	if err != nil {
+		return 0, err
 	}
-}
-
-func redactLine(m map[string]any) map[string]any {
-	out := map[string]any{}
-	for k, v := range m {
-		if keptKeys[k] {
-			out[k] = v
-		}
-	}
-	if c, ok := m["content"].(string); ok {
-		out["content"] = placeholder(c)
-	}
-	if att, ok := m["attachment"].(map[string]any); ok {
-		out["attachment"] = map[string]any{"type": att["type"]}
-	}
-	// Keep the subagent id an Agent call returned, so agents stay linked.
-	if tur, ok := m["toolUseResult"].(map[string]any); ok && tur["agentId"] != nil {
-		out["toolUseResult"] = map[string]any{"agentId": tur["agentId"]}
-	}
-	msg, ok := m["message"].(map[string]any)
-	if !ok {
-		return out
-	}
-	rm := map[string]any{}
-	for k, v := range msg {
-		if keptMessageKeys[k] {
-			rm[k] = v
-		}
-	}
-	out["message"] = rm
-	switch c := msg["content"].(type) {
-	case string:
-		rm["content"] = placeholder(c)
-	case []any:
-		blocks := make([]any, 0, len(c))
-		for _, raw := range c {
-			b, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			kept := map[string]any{}
-			for _, k := range []string{"type", "id", "name", "tool_use_id", "is_error"} {
-				if v, ok := b[k]; ok {
-					kept[k] = v
-				}
-			}
-			switch b["type"] {
-			case "text":
-				kept["text"] = placeholder(fmt.Sprint(b["text"]))
-			case "thinking":
-				kept["thinking"] = ""
-			case "tool_use", "server_tool_use":
-				in := map[string]any{}
-				if src, ok := b["input"].(map[string]any); ok {
-					for k, v := range src {
-						if keptInputKeys[k] {
-							in[k] = v
-						}
-					}
-				}
-				kept["input"] = in
-			case "tool_result":
-				b2, _ := json.Marshal(b["content"])
-				kept["content"] = placeholder(string(b2))
-			}
-			blocks = append(blocks, kept)
-		}
-		rm["content"] = blocks
-	}
-	return out
-}
-
-func placeholder(s string) string {
-	// Keep slash commands and interruption markers: they carry no content but drive metrics.
-	t := strings.TrimSpace(s)
-	if strings.HasPrefix(t, "<command-name>") || strings.HasPrefix(t, "[Request interrupted") {
-		if i := strings.Index(t, "<command-args>"); i > 0 {
-			return t[:i]
-		}
-		return t
-	}
-	return fmt.Sprintf("[redacted %d chars]", len(s))
+	return rd.Stream(r, w, false)
 }

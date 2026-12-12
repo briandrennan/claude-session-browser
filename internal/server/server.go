@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -19,23 +20,30 @@ import (
 	"github.com/bdrennan/claude-session-browser/internal/enrich"
 	"github.com/bdrennan/claude-session-browser/internal/pricing"
 	"github.com/bdrennan/claude-session-browser/internal/sessions"
+	"github.com/bdrennan/claude-session-browser/internal/uploads"
 )
 
 const refreshEvery = 5 * time.Second
 
 type Server struct {
-	cfg    *config.Config
-	index  *sessions.Index
-	enrich *enrich.Store
-	runner *classify.Runner
-	static fs.FS
+	cfg     *config.Config
+	index   *sessions.Index
+	enrich  *enrich.Store
+	runner  *classify.Runner
+	static  fs.FS
+	uploads *uploads.Manager // nil when uploads are disabled
 
 	checkMu sync.Mutex
 	check   *pricing.CheckResult
+
+	exportMu sync.Mutex
+	exports  map[string]*exportJob
 }
 
-func New(cfg *config.Config, ix *sessions.Index, es *enrich.Store, runner *classify.Runner, static fs.FS) *Server {
-	return &Server{cfg: cfg, index: ix, enrich: es, runner: runner, static: static}
+// New builds the server. up may be nil (uploads disabled); exports then spool to the
+// system temp directory.
+func New(cfg *config.Config, ix *sessions.Index, es *enrich.Store, runner *classify.Runner, static fs.FS, up *uploads.Manager) *Server {
+	return &Server{cfg: cfg, index: ix, enrich: es, runner: runner, static: static, uploads: up, exports: map[string]*exportJob{}}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -52,10 +60,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/tags/{tag}", s.deleteTag)
 	mux.HandleFunc("GET /api/classify", s.classifyStatus)
 	mux.HandleFunc("POST /api/classify", s.classify)
+	mux.HandleFunc("GET /api/sessions/{id}/prompts", s.prompts)
+	mux.HandleFunc("POST /api/sessions/{id}/redaction-preview", s.redactionPreview)
+	mux.HandleFunc("POST /api/exports", s.createExport)
+	mux.HandleFunc("GET /api/exports/{token}", s.download)
+	mux.HandleFunc("GET /api/uploads", s.listUploads)
+	mux.HandleFunc("POST /api/uploads", s.addUpload)
+	mux.HandleFunc("DELETE /api/uploads/{id}", s.deleteUpload)
 	mux.HandleFunc("GET /api/pricing", s.pricing)
 	mux.HandleFunc("POST /api/pricing/check", s.pricingCheck)
 	mux.Handle("/", s.spa())
-	return logRequests(mux)
+	return logRequests(sameOrigin(mux))
 }
 
 // CheckPricingDaily compares the price table with the live pricing page once a day.
@@ -96,7 +111,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sources := []string{}
-	for _, src := range s.cfg.AllSources() {
+	for _, src := range s.index.Sources() {
 		sources = append(sources, src.Name)
 	}
 	s.checkMu.Lock()
@@ -108,19 +123,34 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 		"modelLabels":  s.index.Prices().Labels(),
 		"classifier":   s.runner.Status(),
 		"pricingCheck": check,
+		"uploads":      s.uploadsMeta(),
 	})
 }
 
-// sessionRow is a summary with its enrichment attached.
+// sessionRow is a summary with its enrichment attached. Its JSON id is the session's ref
+// (unique even when an upload repeats a session id); sessionId is the bare id.
 type sessionRow struct {
 	sessions.Summary
+	SessionID  string             `json:"sessionId"`
 	Suggestion *enrich.Suggestion `json:"suggestion,omitempty"`
 }
 
 func (s *Server) row(sum sessions.Summary) sessionRow {
-	info := s.enrich.Session(sum.ID)
+	info := s.info(sum)
 	sum.Tags, sum.Note = info.Tags, info.Note
-	return sessionRow{Summary: sum, Suggestion: info.Suggestion}
+	id := sum.ID
+	sum.ID = sum.Ref
+	return sessionRow{Summary: sum, SessionID: id, Suggestion: info.Suggestion}
+}
+
+// info returns a session's tags, note and suggestion: from the enrichment file, or for
+// uploaded sessions from memory (uploads are temporary, so is what is said about them).
+func (s *Server) info(sum sessions.Summary) enrich.SessionInfo {
+	if sum.Uploaded && s.uploads != nil {
+		in := s.uploads.Session(sum.Source, sum.ID)
+		return enrich.SessionInfo{Tags: in.Tags, Note: in.Note}
+	}
+	return s.enrich.Session(sum.ID)
 }
 
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
@@ -157,8 +187,9 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	d.Summary = row.Summary
 	writeJSON(w, struct {
 		*sessions.Detail
+		Summary    sessionRow         `json:"summary"`
 		Suggestion *enrich.Suggestion `json:"suggestion,omitempty"`
-	}{d, row.Suggestion})
+	}{d, row, row.Suggestion})
 }
 
 func (s *Server) getToolCall(w http.ResponseWriter, r *http.Request) {
@@ -208,11 +239,24 @@ func (s *Server) putEnrichment(w http.ResponseWriter, r *http.Request) {
 		httpError(w, err, http.StatusBadRequest)
 		return
 	}
-	if err := s.enrich.SetSession(r.PathValue("id"), body.Tags, body.Note); err != nil {
+	if !s.fresh(w) {
+		return
+	}
+	sum, ok := s.index.Summary(r.PathValue("id"))
+	if !ok {
+		httpError(w, os.ErrNotExist, http.StatusNotFound)
+		return
+	}
+	if sum.Uploaded && s.uploads != nil {
+		s.uploads.SetSession(sum.Source, sum.ID, body.Tags, body.Note)
+		writeJSON(w, s.info(sum))
+		return
+	}
+	if err := s.enrich.SetSession(sum.ID, body.Tags, body.Note); err != nil {
 		httpError(w, err, http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, s.enrich.Session(r.PathValue("id")))
+	writeJSON(w, s.enrich.Session(sum.ID))
 }
 
 func (s *Server) resolveSuggestion(w http.ResponseWriter, r *http.Request) {
@@ -221,11 +265,16 @@ func (s *Server) resolveSuggestion(w http.ResponseWriter, r *http.Request) {
 		httpError(w, errors.New("action must be accept or dismiss"), http.StatusBadRequest)
 		return
 	}
-	if err := s.enrich.ResolveSuggestion(r.PathValue("id"), action == "accept"); err != nil {
+	sum, ok := s.index.Summary(r.PathValue("id"))
+	if !ok || sum.Uploaded {
+		httpError(w, errors.New("no suggestion for this session"), http.StatusBadRequest)
+		return
+	}
+	if err := s.enrich.ResolveSuggestion(sum.ID, action == "accept"); err != nil {
 		httpError(w, err, http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, s.enrich.Session(r.PathValue("id")))
+	writeJSON(w, s.enrich.Session(sum.ID))
 }
 
 func (s *Server) addTag(w http.ResponseWriter, r *http.Request) {
@@ -267,14 +316,24 @@ func (s *Server) classify(w http.ResponseWriter, r *http.Request) {
 		httpError(w, err, http.StatusBadRequest)
 		return
 	}
-	ids := body.IDs
-	if len(ids) == 0 {
-		if !s.fresh(w) {
-			return
+	if !s.fresh(w) {
+		return
+	}
+	// Tag suggestions cost API calls and are stored durably: not for (temporary) uploads.
+	var ids []string
+	for _, ref := range body.IDs {
+		if sum, ok := s.index.Summary(ref); ok && !sum.Uploaded {
+			ids = append(ids, sum.ID)
 		}
+	}
+	if len(body.IDs) > 0 && len(ids) == 0 {
+		httpError(w, errors.New("tag suggestions are not available for uploaded sessions"), http.StatusBadRequest)
+		return
+	}
+	if len(ids) == 0 {
 		for _, sum := range s.index.Summaries(body.From, body.To) {
 			info := s.enrich.Session(sum.ID)
-			if len(info.Tags) == 0 && sum.UserPrompts > 0 && !sum.Archived && (info.Suggestion == nil || info.Suggestion.Status == "error") {
+			if len(info.Tags) == 0 && sum.UserPrompts > 0 && !sum.Archived && !sum.Uploaded && (info.Suggestion == nil || info.Suggestion.Status == "error") {
 				ids = append(ids, sum.ID)
 			}
 		}
@@ -355,8 +414,9 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, s.index.Usage(sessions.UsageQuery{
 		From: from, To: to, Bucket: bucket, Loc: loc,
-		Group:  r.URL.Query().Get("group"),
-		TagsOf: func(id string) []string { return s.enrich.Session(id).Tags },
+		Group:   r.URL.Query().Get("group"),
+		TagsOf:  func(sum sessions.Summary) []string { return s.info(sum).Tags },
+		Uploads: r.URL.Query().Get("uploads") == "1",
 	}))
 }
 
@@ -386,6 +446,32 @@ func parseRange(r *http.Request) (from, to time.Time, err error) {
 		to, err = time.Parse(time.RFC3339, v)
 	}
 	return
+}
+
+// sameOrigin refuses state-changing API requests that a browser sent from another site.
+// The server has no login, so without this any web page could POST to it (an upload is
+// a "simple" request that needs no CORS preflight). Requests from non-browser clients
+// (no Sec-Fetch-Site or Origin header) are allowed.
+func sameOrigin(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || !strings.HasPrefix(r.URL.Path, "/api/") {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+			if site != "same-origin" && site != "none" {
+				httpError(w, errors.New("cross-site request refused"), http.StatusForbidden)
+				return
+			}
+		} else if o := r.Header.Get("Origin"); o != "" {
+			u, err := url.Parse(o)
+			if err != nil || u.Host != r.Host {
+				httpError(w, errors.New("cross-origin request refused"), http.StatusForbidden)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

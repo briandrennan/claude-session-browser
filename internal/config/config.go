@@ -16,7 +16,23 @@ import (
 type Source struct {
 	Name string `yaml:"name"`
 	Path string `yaml:"path"`
+	// Ephemeral marks an uploaded source (never from the config file).
+	Ephemeral bool `yaml:"-"`
 }
+
+// Uploads configures sessions uploaded through the UI. They are temporary: kept in Dir
+// (default <system temp>/csb-uploads), removed after TTL and when the server stops.
+type Uploads struct {
+	Enabled     *bool         `yaml:"enabled"` // default true
+	Dir         string        `yaml:"dir"`
+	TTL         time.Duration `yaml:"ttl"`          // default 24h
+	MaxUpload   int64         `yaml:"max_upload"`   // bytes, default 1 GiB
+	MaxUnpacked int64         `yaml:"max_unpacked"` // bytes, default 5 GiB
+	MaxFiles    int           `yaml:"max_files"`    // transcript files per upload, default 100000
+}
+
+// On reports whether uploads are enabled.
+func (u Uploads) On() bool { return u.Enabled == nil || *u.Enabled }
 
 type Classifier struct {
 	Model string `yaml:"model"`
@@ -43,6 +59,7 @@ type Config struct {
 	DefaultTags []string   `yaml:"default_tags"`
 	Classifier  Classifier `yaml:"classifier"`
 	Search      Search     `yaml:"search"`
+	Uploads     Uploads    `yaml:"uploads"`
 }
 
 // Load reads path, or returns defaults when path does not exist.
@@ -95,6 +112,24 @@ func (c *Config) normalize(baseDir string) error {
 	case "auto", "rg", "go":
 	default:
 		return fmt.Errorf("search.engine must be auto, rg or go, not %q", c.Search.Engine)
+	}
+	u := &c.Uploads
+	if u.Dir == "" {
+		u.Dir = filepath.Join(os.TempDir(), "csb-uploads")
+	} else if u.Dir, err = abs(u.Dir); err != nil {
+		return err
+	}
+	if u.TTL <= 0 {
+		u.TTL = 24 * time.Hour
+	}
+	if u.MaxUpload <= 0 {
+		u.MaxUpload = 1 << 30
+	}
+	if u.MaxUnpacked <= 0 {
+		u.MaxUnpacked = 5 << 30
+	}
+	if u.MaxFiles <= 0 {
+		u.MaxFiles = 100_000
 	}
 	if c.Classifier.MinIdle == 0 {
 		c.Classifier.MinIdle = 30 * time.Minute

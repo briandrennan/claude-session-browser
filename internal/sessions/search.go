@@ -203,17 +203,6 @@ func (ix *Index) Search(ctx context.Context, sessionID string, q SearchQuery) (*
 }
 
 // lookup finds the index entry for a session id (also matching "<source>/<id>" keys).
-func (ix *Index) lookup(sessionID string) *entry {
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	for k, v := range ix.entries {
-		if k == sessionID || v.summary.ID == sessionID {
-			return v
-		}
-	}
-	return nil
-}
-
 // collectCalls reads the main transcript and the subagent transcripts (same file set as
 // ToolCall) and returns every tool call, in file order, with its rendered input and result.
 func collectCalls(path string, extra []string) ([]callText, error) {

@@ -76,6 +76,11 @@ type Summary struct {
 	// Archived sessions have no transcript left (Claude Code cleaned it up);
 	// they are rebuilt from the prompt history and carry no usage or cost.
 	Archived bool `json:"archived,omitempty"`
+	// Uploaded sessions come from an archive uploaded through the UI (a temporary source).
+	Uploaded bool `json:"uploaded,omitempty"`
+	// Ref identifies the session in URLs and API calls: the bare id when it is unique,
+	// else "<source>:<id>". The server sends it as the JSON id.
+	Ref string `json:"-"`
 }
 
 // ToolResult is attached to the tool_use event that produced it.

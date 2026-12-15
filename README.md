@@ -74,6 +74,10 @@ reading 2 source(s):
   Ann@windows          discovered (windows)  /mnt/c/Users/Ann/.claude: 96 live, 0 archived sessions
 ```
 
+The **Sources** button in the header shows the same thing in the browser: every source with
+where it came from (config.yml, discovered on Linux or Windows, team folder, upload), its path,
+whether it exists and its session counts, plus the discovery log (`GET /api/sources`).
+
 Set `discover: false` in `config.yml` to turn discovery off permanently. Note that a
 `~/.claude-*` folder that is a *copy* of `~/.claude` (a backup) is read as a separate source, so
 its sessions are counted twice; move it or turn discovery off.

@@ -424,6 +424,21 @@ func (ix *Index) lookup(ref string) *entry {
 	return best
 }
 
+// SourceCounts returns, per source name, the number of live and archived sessions.
+func (ix *Index) SourceCounts() (live, archived map[string]int) {
+	live, archived = map[string]int{}, map[string]int{}
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	for _, e := range ix.entries {
+		if e.path == "" { // archived: rebuilt from history, no transcript
+			archived[e.source]++
+		} else {
+			live[e.source]++
+		}
+	}
+	return live, archived
+}
+
 // Summary returns the summary of a session ref.
 func (ix *Index) Summary(ref string) (Summary, bool) {
 	e := ix.lookup(ref)

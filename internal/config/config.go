@@ -63,6 +63,8 @@ type Config struct {
 	Discover *bool `yaml:"discover"`
 	// Discovered is filled by RunDiscovery.
 	Discovered []Source `yaml:"-"`
+	// Discovery records what the last discovery did, for the log and the UI.
+	Discovery DiscoveryInfo `yaml:"-"`
 	// TeamDirs hold one folder per person, each produced by `csb export`
 	// (<team_dir>/<name>/projects/...). Every such folder becomes a source.
 	TeamDirs    []string   `yaml:"team_dirs"`
@@ -147,6 +149,36 @@ func (c *Config) normalize(baseDir string) error {
 	return nil
 }
 
+// DiscoveryInfo describes the last discovery run.
+type DiscoveryInfo struct {
+	Ran bool     `json:"ran"` // false when discovery is off
+	WSL bool     `json:"wsl"`
+	Log []string `json:"log"` // what was found or skipped, and why
+}
+
+// Logf logs a discovery message and keeps it for the UI.
+func (c *Config) Logf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	c.Discovery.Log = append(c.Discovery.Log, strings.TrimPrefix(msg, "discover: "))
+	log.Print(msg)
+}
+
+// SourceKind says where a source came from: "configured", "discovered", "team" or "upload".
+func (c *Config) SourceKind(s Source) string {
+	switch {
+	case s.Ephemeral:
+		return "upload"
+	case s.Origin != "":
+		return "discovered"
+	}
+	for _, x := range c.Sources {
+		if x.Name == s.Name {
+			return "configured"
+		}
+	}
+	return "team"
+}
+
 // DiscoverOn reports whether discovery is enabled.
 func (c *Config) DiscoverOn() bool { return c.Discover == nil || *c.Discover }
 
@@ -191,7 +223,7 @@ func (c *Config) RunDiscovery(roots []discover.Root) {
 	}
 	for _, r := range roots {
 		if name, ok := have[discover.Canonical(r.Path)]; ok {
-			log.Printf("discover: %s is already the configured source %q", r.Path, name)
+			c.Logf("discover: %s is already the configured source %q", r.Path, name)
 			continue
 		}
 		c.Discovered = append(c.Discovered, Source{Name: c.uniqueName(r.Name), Path: r.Path, Origin: r.Origin})

@@ -247,6 +247,20 @@ export type Meta = {
   uploads: UploadsMeta
 }
 
+export type SourceInfo = {
+  name: string
+  kind: 'configured' | 'discovered' | 'team' | 'upload'
+  origin?: 'linux' | 'windows'
+  path?: string
+  exists: boolean
+  sessions: number
+  archived: number
+}
+
+export type Discovery = { ran: boolean; wsl: boolean; log: string[] }
+
+export type SourcesResult = { sources: SourceInfo[]; discovery: Discovery }
+
 export type UploadsMeta = { enabled: boolean; maxUpload?: number; maxUnpacked?: number; ttlSeconds?: number; count?: number }
 
 export type Upload = {
@@ -328,6 +342,7 @@ const rangeParams = (r: Range) => `from=${encodeURIComponent(r.from.toISOString(
 
 export const api = {
   meta: () => req<Meta>('/api/meta'),
+  sources: () => req<SourcesResult>('/api/sources'),
   sessions: (r: Range) => req<Summary[]>(`/api/sessions?${rangeParams(r)}`),
   session: (id: string) => req<SessionDetail>(`/api/sessions/${enc(id)}`),
   toolCall: (id: string, toolId: string) => req<ToolCallFull>(`/api/sessions/${enc(id)}/tools/${encodeURIComponent(toolId)}`),

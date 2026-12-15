@@ -87,9 +87,13 @@ func main() {
 	}
 
 	if cfg.DiscoverOn() {
-		cfg.RunDiscovery(discover.Roots(discover.System()))
+		env := discover.System()
+		env.Logf = cfg.Logf
+		cfg.Discovery.Ran, cfg.Discovery.WSL = true, env.WSL
+		cfg.RunDiscovery(discover.Roots(env))
 	} else {
-		log.Printf("discover: off; reading only the configured sources")
+		cfg.Discovery.WSL = runtime.GOOS == "linux" && discover.IsWSL()
+		cfg.Logf("discover: off; reading only the configured sources")
 	}
 	if cmd == "sources" {
 		printSources(cfg)
@@ -170,29 +174,17 @@ func main() {
 	}
 }
 
-// sourceOrigin describes where a source came from: configured, discovered or team.
+// sourceOrigin describes where a source came from, e.g. "discovered (windows)".
 func sourceOrigin(cfg *config.Config, s config.Source) string {
-	if s.Origin != "" {
-		return "discovered (" + s.Origin + ")"
+	if k := cfg.SourceKind(s); k != "discovered" {
+		return k
 	}
-	for _, c := range cfg.Sources {
-		if c.Name == s.Name {
-			return "configured"
-		}
-	}
-	return "team"
+	return "discovered (" + s.Origin + ")"
 }
 
 // logSources logs, at startup, every directory the browser reads and what it found there.
 func logSources(cfg *config.Config, ix *sessions.Index) {
-	live, archived := map[string]int{}, map[string]int{}
-	for _, s := range ix.Summaries(time.Time{}, time.Time{}) {
-		if s.Archived {
-			archived[s.Source]++
-		} else {
-			live[s.Source]++
-		}
-	}
+	live, archived := ix.SourceCounts()
 	srcs := cfg.AllSources()
 	log.Printf("reading %d source(s):", len(srcs))
 	for _, s := range srcs {

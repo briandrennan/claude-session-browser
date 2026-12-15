@@ -49,6 +49,7 @@ func New(cfg *config.Config, ix *sessions.Index, es *enrich.Store, runner *class
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/meta", s.meta)
+	mux.HandleFunc("GET /api/sources", s.sources)
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("GET /api/sessions/{id}", s.getSession)
 	mux.HandleFunc("GET /api/sessions/{id}/tools/{toolId}", s.getToolCall)
@@ -125,6 +126,41 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 		"pricingCheck": check,
 		"uploads":      s.uploadsMeta(),
 	})
+}
+
+// sourceRow is one directory the browser reads, for the Sources dialog.
+type sourceRow struct {
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`             // configured, discovered, team, upload
+	Origin   string `json:"origin,omitempty"` // linux or windows, for discovered sources
+	Path     string `json:"path,omitempty"`   // omitted for uploads (a temp folder)
+	Exists   bool   `json:"exists"`
+	Sessions int    `json:"sessions"`
+	Archived int    `json:"archived"`
+}
+
+func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
+	if !s.fresh(w) {
+		return
+	}
+	live, archived := s.index.SourceCounts()
+	rows := []sourceRow{}
+	for _, src := range s.index.Sources() {
+		row := sourceRow{Name: src.Name, Kind: s.cfg.SourceKind(src), Origin: src.Origin,
+			Sessions: live[src.Name], Archived: archived[src.Name]}
+		if fi, err := os.Stat(src.Path); err == nil && fi.IsDir() {
+			row.Exists = true
+		}
+		if row.Kind != "upload" {
+			row.Path = src.Path
+		}
+		rows = append(rows, row)
+	}
+	d := s.cfg.Discovery
+	if d.Log == nil {
+		d.Log = []string{}
+	}
+	writeJSON(w, map[string]any{"sources": rows, "discovery": d})
 }
 
 // sessionRow is a summary with its enrichment attached. Its JSON id is the session's ref

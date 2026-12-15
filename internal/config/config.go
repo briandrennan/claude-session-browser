@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/bdrennan/claude-session-browser/internal/discover"
 )
 
 // Source is one ~/.claude directory to index.
@@ -18,6 +21,8 @@ type Source struct {
 	Path string `yaml:"path"`
 	// Ephemeral marks an uploaded source (never from the config file).
 	Ephemeral bool `yaml:"-"`
+	// Origin is "linux" or "windows" for a discovered source, "" for a configured one.
+	Origin string `yaml:"-"`
 }
 
 // Uploads configures sessions uploaded through the UI. They are temporary: kept in Dir
@@ -53,6 +58,13 @@ type Config struct {
 	DataDir     string   `yaml:"data_dir"`
 	PricingFile string   `yaml:"pricing_file"`
 	Sources     []Source `yaml:"sources"`
+	// Discover adds every other Claude directory the user can read on this machine:
+	// ~/.claude-*, $CLAUDE_CONFIG_DIR and, under WSL, the Windows profile's. Default true.
+	Discover *bool `yaml:"discover"`
+	// Discovered is filled by RunDiscovery.
+	Discovered []Source `yaml:"-"`
+	// Discovery records what the last discovery did, for the log and the UI.
+	Discovery DiscoveryInfo `yaml:"-"`
 	// TeamDirs hold one folder per person, each produced by `csb export`
 	// (<team_dir>/<name>/projects/...). Every such folder becomes a source.
 	TeamDirs    []string   `yaml:"team_dirs"`
@@ -137,11 +149,113 @@ func (c *Config) normalize(baseDir string) error {
 	return nil
 }
 
-// AllSources returns the configured sources plus one per person folder found in
-// TeamDirs. It is re-evaluated on every index refresh so new exports appear.
-func (c *Config) AllSources() []Source {
-	seen := map[string]bool{}
+// DiscoveryInfo describes the last discovery run.
+type DiscoveryInfo struct {
+	Ran bool     `json:"ran"` // false when discovery is off
+	WSL bool     `json:"wsl"`
+	Log []string `json:"log"` // what was found or skipped, and why
+}
+
+// Logf logs a discovery message and keeps it for the UI.
+func (c *Config) Logf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	c.Discovery.Log = append(c.Discovery.Log, strings.TrimPrefix(msg, "discover: "))
+	log.Print(msg)
+}
+
+// SourceKind says where a source came from: "configured", "discovered", "team" or "upload".
+func (c *Config) SourceKind(s Source) string {
+	switch {
+	case s.Ephemeral:
+		return "upload"
+	case s.Origin != "":
+		return "discovered"
+	}
+	for _, x := range c.Sources {
+		if x.Name == s.Name {
+			return "configured"
+		}
+	}
+	return "team"
+}
+
+// DiscoverOn reports whether discovery is enabled.
+func (c *Config) DiscoverOn() bool { return c.Discover == nil || *c.Discover }
+
+// AddSource adds a source given on the command line as "path" or "name=path". A relative
+// path is taken from the working directory; the name defaults to the directory's parent's
+// name (as for sources in the config file), made unique.
+func (c *Config) AddSource(spec string) error {
+	name, p, ok := strings.Cut(spec, "=")
+	if !ok || strings.ContainsAny(name, `/\`) {
+		name, p = "", spec
+	}
+	p, err := ExpandHome(p)
+	if err != nil {
+		return err
+	}
+	if p, err = filepath.Abs(p); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		return fmt.Errorf("claude directory %s: not a readable directory", p)
+	}
+	key := discover.Canonical(p)
 	for _, s := range c.Sources {
+		if discover.Canonical(s.Path) == key {
+			return nil
+		}
+	}
+	if name == "" {
+		name = filepath.Base(filepath.Dir(p))
+	}
+	c.Sources = append(c.Sources, Source{Name: c.uniqueName(name), Path: p})
+	return nil
+}
+
+// RunDiscovery finds the Claude directories on this machine (see package discover) and
+// keeps those that no configured source already points at.
+func (c *Config) RunDiscovery(roots []discover.Root) {
+	c.Discovered = nil
+	have := map[string]string{}
+	for _, s := range c.Sources {
+		have[discover.Canonical(s.Path)] = s.Name
+	}
+	for _, r := range roots {
+		if name, ok := have[discover.Canonical(r.Path)]; ok {
+			c.Logf("discover: %s is already the configured source %q", r.Path, name)
+			continue
+		}
+		c.Discovered = append(c.Discovered, Source{Name: c.uniqueName(r.Name), Path: r.Path, Origin: r.Origin})
+	}
+}
+
+func (c *Config) uniqueName(name string) string {
+	taken := map[string]bool{}
+	for _, s := range c.Sources {
+		taken[s.Name] = true
+	}
+	for _, s := range c.Discovered {
+		taken[s.Name] = true
+	}
+	n := name
+	for i := 2; taken[n]; i++ {
+		n = fmt.Sprintf("%s-%d", name, i)
+	}
+	return n
+}
+
+// LocalSources returns the configured and discovered sources (not team folders).
+func (c *Config) LocalSources() []Source {
+	return append(append([]Source{}, c.Sources...), c.Discovered...)
+}
+
+// AllSources returns the configured and discovered sources plus one per person folder
+// found in TeamDirs. It is re-evaluated on every index refresh so new exports appear.
+func (c *Config) AllSources() []Source {
+	local := c.LocalSources()
+	seen := map[string]bool{}
+	for _, s := range local {
 		seen[s.Name] = true
 	}
 	var team []Source
@@ -159,7 +273,7 @@ func (c *Config) AllSources() []Source {
 		}
 	}
 	sort.Slice(team, func(i, j int) bool { return team[i].Name < team[j].Name })
-	return append(append([]Source{}, c.Sources...), team...)
+	return append(local, team...)
 }
 
 func ExpandHome(p string) (string, error) {

@@ -425,3 +425,29 @@ func TestCmdPaths(t *testing.T) {
 		t.Errorf("cap: %d", len(got))
 	}
 }
+
+func TestWindowsPaths(t *testing.T) {
+	for in, want := range map[string]string{
+		`C:\Users\ann\src\repo`:  "repo",
+		`C:\Users\ann\src\repo\`: "repo",
+		"/home/ann/src/repo":     "repo",
+		"":                       "(unknown)",
+	} {
+		if got := projectName(in); got != want {
+			t.Errorf("projectName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{
+		`C:\Users\ann\.claude\CLAUDE.md`:                  "CLAUDE.md",
+		`C:\Users\ann\src\repo\.claude\rules\go.md`:       "rules",
+		`C:\Users\ann\.claude\projects\x\memory\notes.md`: "auto-memory",
+	} {
+		if !isMemoryPath(in) || memoryKind(in) != want {
+			t.Errorf("%q: memory=%v kind=%q, want %q", in, isMemoryPath(in), memoryKind(in), want)
+		}
+	}
+	text := "<system-reminder>\nContents of C:\\Users\\ann\\.claude\\CLAUDE.md (user's private global instructions):\n\nbody\n</system-reminder>"
+	if got := reMemoryPath.FindAllString(text, -1); !reflect.DeepEqual(got, []string{`C:\Users\ann\.claude\CLAUDE.md`}) {
+		t.Errorf("reMemoryPath: %q", got)
+	}
+}

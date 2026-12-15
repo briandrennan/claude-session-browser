@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,13 @@ type Env struct {
 	Mount      string                            // WSL automount root, e.g. "/mnt/"
 	WinEnv     func() (map[string]string, error) // USERPROFILE, USERNAME, CLAUDE_CONFIG_DIR from Windows
 	WinToLinux func(string) string               // C:\Users\a -> /mnt/c/Users/a; "" if it cannot be mapped
+	Logf       func(format string, args ...any)  // progress messages; nil for none
+}
+
+func (e Env) logf(format string, args ...any) {
+	if e.Logf != nil {
+		e.Logf(format, args...)
+	}
 }
 
 // System returns the Env of the running process.
@@ -41,7 +49,7 @@ func System() Env {
 	if user == "" {
 		user = filepath.Base(home)
 	}
-	e := Env{Home: home, User: user, Getenv: os.Getenv}
+	e := Env{Home: home, User: user, Getenv: os.Getenv, Logf: log.Printf}
 	if runtime.GOOS == "linux" && IsWSL() {
 		e.WSL = true
 		e.Mount = automountRoot()
@@ -68,27 +76,38 @@ func IsWSL() bool {
 // so a ~/.claude symlinked into the Windows profile is listed once.
 func Roots(e Env) []Root {
 	var out []Root
-	seen := map[string]bool{}
+	seen := map[string]string{} // canonical path -> first path seen
 	names := map[string]int{}
 	add := func(r Root) {
-		if !isClaudeDir(r.Path) {
+		if why := claudeDirProblem(r.Path); why != "" {
+			if why != "absent" {
+				e.logf("discover: skipping %s: %s", r.Path, why)
+			}
 			return
 		}
 		key := Canonical(r.Path)
-		if seen[key] {
+		if prev, ok := seen[key]; ok {
+			e.logf("discover: skipping %s: same directory as %s", r.Path, prev)
 			return
 		}
-		seen[key] = true
+		seen[key] = r.Path
 		if n := names[r.Name]; n > 0 {
 			names[r.Name]++
 			r.Name = r.Name + "-" + itoa(n+1)
 		} else {
 			names[r.Name] = 1
 		}
+		e.logf("discover: found %s directory %s (source %q)", r.Origin, r.Path, r.Name)
 		out = append(out, r)
 	}
 
 	user := sanitize(e.User)
+	if e.WSL {
+		e.logf("discover: running under WSL (distro %q, Windows drives under %s); Linux home %s",
+			e.Getenv("WSL_DISTRO_NAME"), e.Mount, e.Home)
+	} else {
+		e.logf("discover: not running under WSL; looking in %s", e.Home)
+	}
 	if v := e.Getenv("CLAUDE_CONFIG_DIR"); v != "" && filepath.IsAbs(v) {
 		add(Root{Name: dirName(user, v), Path: v, Origin: "linux"})
 	}
@@ -111,7 +130,13 @@ func Roots(e Env) []Root {
 func windowsRoots(e Env) []Root {
 	var out []Root
 	if e.WinEnv != nil && e.WinToLinux != nil {
-		if env, err := e.WinEnv(); err == nil && env["USERPROFILE"] != "" {
+		env, err := e.WinEnv()
+		switch {
+		case err != nil:
+			e.logf("discover: could not ask Windows for the user profile (%v)", err)
+		case env["USERPROFILE"] == "":
+			e.logf("discover: Windows did not report %%USERPROFILE%%")
+		default:
 			wuser := sanitize(env["USERNAME"])
 			if wuser == "" {
 				wuser = sanitize(lastWinElem(env["USERPROFILE"]))
@@ -119,13 +144,20 @@ func windowsRoots(e Env) []Root {
 			name := wuser + "@windows"
 			if v := env["CLAUDE_CONFIG_DIR"]; v != "" {
 				if p := e.WinToLinux(v); p != "" {
+					e.logf("discover: Windows %%CLAUDE_CONFIG_DIR%% %s is %s", v, p)
 					out = append(out, Root{Name: dirName(name, p), Path: p, Origin: "windows"})
+				} else {
+					e.logf("discover: Windows %%CLAUDE_CONFIG_DIR%% %s has no WSL path", v)
 				}
 			}
-			if home := e.WinToLinux(env["USERPROFILE"]); home != "" {
-				for _, p := range homeDirs(home) {
-					out = append(out, Root{Name: dirName(name, p), Path: p, Origin: "windows"})
-				}
+			home := e.WinToLinux(env["USERPROFILE"])
+			if home == "" {
+				e.logf("discover: Windows user %s, profile %s has no WSL path", env["USERNAME"], env["USERPROFILE"])
+				return out
+			}
+			e.logf("discover: Windows user %s, profile %s is %s", env["USERNAME"], env["USERPROFILE"], home)
+			for _, p := range homeDirs(home) {
+				out = append(out, Root{Name: dirName(name, p), Path: p, Origin: "windows"})
 			}
 			return out
 		}
@@ -133,7 +165,9 @@ func windowsRoots(e Env) []Root {
 	if e.Mount == "" {
 		return nil
 	}
-	profiles, _ := os.ReadDir(filepath.Join(e.Mount, "c", "Users"))
+	users := filepath.Join(e.Mount, "c", "Users")
+	e.logf("discover: falling back to the readable profiles in %s", users)
+	profiles, _ := os.ReadDir(users)
 	for _, d := range profiles {
 		switch strings.ToLower(d.Name()) {
 		case "public", "default", "default user", "all users", "defaultapppool", "wdagutilityaccount":
@@ -187,15 +221,27 @@ func dirName(base, p string) string {
 	return base
 }
 
-func isClaudeDir(p string) bool {
-	if fi, err := os.Stat(filepath.Join(p, "projects")); err == nil && fi.IsDir() {
-		// Readability check: a directory we cannot list is of no use.
-		if _, err := os.ReadDir(filepath.Join(p, "projects")); err == nil {
-			return true
+// claudeDirProblem returns "" when p is a usable Claude directory (a readable projects/
+// folder, or a history.jsonl), "absent" when it does not exist, or why it is not used.
+func claudeDirProblem(p string) string {
+	if _, err := os.Stat(p); err != nil {
+		if os.IsNotExist(err) {
+			return "absent"
+		}
+		return err.Error()
+	}
+	proj := filepath.Join(p, "projects")
+	if fi, err := os.Stat(proj); err == nil && fi.IsDir() {
+		if _, err := os.ReadDir(proj); err == nil {
+			return ""
+		} else if _, herr := os.Stat(filepath.Join(p, "history.jsonl")); herr != nil {
+			return "cannot read projects/: " + err.Error()
 		}
 	}
-	_, err := os.Stat(filepath.Join(p, "history.jsonl"))
-	return err == nil
+	if _, err := os.Stat(filepath.Join(p, "history.jsonl")); err == nil {
+		return ""
+	}
+	return "no projects/ or history.jsonl"
 }
 
 // Canonical returns a comparison key for a directory: links resolved, case folded (drvfs

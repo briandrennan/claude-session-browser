@@ -88,9 +88,8 @@ func main() {
 
 	if cfg.DiscoverOn() {
 		cfg.RunDiscovery(discover.Roots(discover.System()))
-		for _, s := range cfg.Discovered {
-			log.Printf("discovered %s source %q at %s", s.Origin, s.Name, s.Path)
-		}
+	} else {
+		log.Printf("discover: off; reading only the configured sources")
 	}
 	if cmd == "sources" {
 		printSources(cfg)
@@ -104,6 +103,7 @@ func main() {
 	if err := ix.Refresh(0); err != nil {
 		log.Fatal(err)
 	}
+	logSources(cfg, ix)
 	openStore := func() *enrich.Store {
 		es, err := enrich.Open(filepath.Join(cfg.DataDir, "enrichment.yml"), cfg.DefaultTags)
 		if err != nil {
@@ -170,24 +170,48 @@ func main() {
 	}
 }
 
-func printSources(cfg *config.Config) {
-	configured := map[string]bool{}
-	for _, s := range cfg.Sources {
-		configured[s.Name] = true
+// sourceOrigin describes where a source came from: configured, discovered or team.
+func sourceOrigin(cfg *config.Config, s config.Source) string {
+	if s.Origin != "" {
+		return "discovered (" + s.Origin + ")"
 	}
+	for _, c := range cfg.Sources {
+		if c.Name == s.Name {
+			return "configured"
+		}
+	}
+	return "team"
+}
+
+// logSources logs, at startup, every directory the browser reads and what it found there.
+func logSources(cfg *config.Config, ix *sessions.Index) {
+	live, archived := map[string]int{}, map[string]int{}
+	for _, s := range ix.Summaries(time.Time{}, time.Time{}) {
+		if s.Archived {
+			archived[s.Source]++
+		} else {
+			live[s.Source]++
+		}
+	}
+	srcs := cfg.AllSources()
+	log.Printf("reading %d source(s):", len(srcs))
+	for _, s := range srcs {
+		note := ""
+		if _, err := os.Stat(s.Path); err != nil {
+			note = " — not found"
+		} else if live[s.Name]+archived[s.Name] == 0 {
+			note = " — no sessions"
+		}
+		log.Printf("  %-20s %-21s %s: %d live, %d archived sessions%s",
+			s.Name, sourceOrigin(cfg, s), s.Path, live[s.Name], archived[s.Name], note)
+	}
+}
+
+func printSources(cfg *config.Config) {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tORIGIN\tPATH")
 	for _, s := range cfg.AllSources() {
-		origin := s.Origin
-		switch {
-		case origin != "":
-			origin = "discovered (" + origin + ")"
-		case configured[s.Name]:
-			origin = "configured"
-		default:
-			origin = "team"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, origin, s.Path)
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, sourceOrigin(cfg, s), s.Path)
 	}
 	tw.Flush()
 	if runtime.GOOS == "linux" && discover.IsWSL() && !cfg.DiscoverOn() {

@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -184,12 +185,13 @@ func (c *Config) AddSource(spec string) error {
 // keeps those that no configured source already points at.
 func (c *Config) RunDiscovery(roots []discover.Root) {
 	c.Discovered = nil
-	have := map[string]bool{}
+	have := map[string]string{}
 	for _, s := range c.Sources {
-		have[discover.Canonical(s.Path)] = true
+		have[discover.Canonical(s.Path)] = s.Name
 	}
 	for _, r := range roots {
-		if have[discover.Canonical(r.Path)] {
+		if name, ok := have[discover.Canonical(r.Path)]; ok {
+			log.Printf("discover: %s is already the configured source %q", r.Path, name)
 			continue
 		}
 		c.Discovered = append(c.Discovered, Source{Name: c.uniqueName(r.Name), Path: r.Path, Origin: r.Origin})

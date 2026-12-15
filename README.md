@@ -60,6 +60,20 @@ other WSL distributions' file systems are not visible from inside WSL: add them 
 ./bin/csb -no-discover                            # only the configured sources
 ```
 
+At startup the log shows what discovery did (WSL detected or not, the Windows user and profile
+it found and how that maps into WSL, each directory found or skipped and why) and then every
+source being read, with its origin and session count:
+
+```text
+discover: running under WSL (distro "Ubuntu", Windows drives under /mnt/); Linux home /home/ann
+discover: found linux directory /home/ann/.claude (source "ann")
+discover: Windows user Ann, profile C:\Users\Ann is /mnt/c/Users/Ann
+discover: found windows directory /mnt/c/Users/Ann/.claude (source "Ann@windows")
+reading 2 source(s):
+  ann                  configured            /home/ann/.claude: 412 live, 37 archived sessions
+  Ann@windows          discovered (windows)  /mnt/c/Users/Ann/.claude: 96 live, 0 archived sessions
+```
+
 Set `discover: false` in `config.yml` to turn discovery off permanently. Note that a
 `~/.claude-*` folder that is a *copy* of `~/.claude` (a backup) is read as a separate source, so
 its sessions are counted twice; move it or turn discovery off.

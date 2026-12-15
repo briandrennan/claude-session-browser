@@ -42,10 +42,21 @@ func (e Env) logf(format string, args ...any) {
 	}
 }
 
+// UserName returns the login name from the environment: USER (Linux, macOS), or USERNAME
+// (Windows, where USER is normally unset). Empty if neither is set.
+func UserName() string { return userName(os.Getenv) }
+
+func userName(getenv func(string) string) string {
+	if u := getenv("USER"); u != "" {
+		return u
+	}
+	return getenv("USERNAME")
+}
+
 // System returns the Env of the running process.
 func System() Env {
 	home, _ := os.UserHomeDir()
-	user := os.Getenv("USER")
+	user := UserName()
 	if user == "" {
 		user = filepath.Base(home)
 	}

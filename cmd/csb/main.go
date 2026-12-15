@@ -214,7 +214,7 @@ func printSources(cfg *config.Config) {
 func runExport(args []string) {
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
 	dest := fs.String("dest", "", "team folder to export into (required)")
-	name := fs.String("name", os.Getenv("USER"), "your folder name inside -dest")
+	name := fs.String("name", discover.UserName(), "your folder name inside -dest")
 	claudeDir := fs.String("claude", "~/.claude", "Claude Code config directory")
 	redact := fs.Bool("redact", false, "export metrics only: strip prompts, responses and tool input/output")
 	var exclude multiFlag

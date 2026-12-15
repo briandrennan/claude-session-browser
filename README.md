@@ -16,6 +16,17 @@ make build          # pnpm build (web/) + go build -> bin/csb
 make dev            # Go API on :8484 + Vite on :5173 with hot reload
 ```
 
+### Windows executable
+
+```sh
+make build-windows  # pnpm build (web/) + cross-compile -> bin/csb.exe (Windows amd64)
+```
+
+This works from Linux, macOS or WSL; no Windows toolchain is needed (`GOOS=windows GOARCH=amd64
+CGO_ENABLED=0`). The web UI is embedded, so `csb.exe` is a single file you can hand to someone.
+Run it from a terminal (`csb.exe`, then open http://127.0.0.1:8484). Without a `config.yml` in the
+folder you run it from, it reads `%USERPROFILE%\.claude` under a source named after `%USERNAME%`.
+
 ### Ports
 
 The server listens on `listen` from `config.yml` (default `127.0.0.1:8484`). To use a different

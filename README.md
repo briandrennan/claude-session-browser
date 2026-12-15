@@ -11,6 +11,7 @@ memories and friction insights.
 make build          # pnpm build (web/) + go build -> bin/csb
 ./bin/csb           # http://127.0.0.1:8484, reads config.yml
 ./bin/csb list      # print indexed sessions
+./bin/csb sources   # print the Claude directories being read
 ./bin/csb dump <session-id>    # parsed session detail as JSON
 make dev            # Go API on :8484 + Vite on :5173 with hot reload
 ```
@@ -31,6 +32,37 @@ make dev PORT=9090 WEB_PORT=5174        # API on :9090, Vite on http://localhost
 `make dev` points the Vite `/api` proxy at `PORT` (via `CSB_PORT`), so set it there rather than
 in `config.yml` alone. Vite uses `--strictPort`: if `WEB_PORT` is taken it exits rather than
 picking another port.
+
+## All of your sessions on this machine (WSL included)
+
+Besides the `sources` in `config.yml`, the browser looks for every other Claude Code directory
+you can read, and lists each as its own source:
+
+- `$CLAUDE_CONFIG_DIR`, `~/.claude`, `~/.claude-*` (e.g. `~/.claude-work`) and `~/.config/claude`.
+- **Under WSL**, the same directories in your **Windows** profile, so sessions you ran from
+  Windows (PowerShell, the desktop app) appear next to the ones you ran in Linux. WSL is detected
+  from `WSL_DISTRO_NAME`/`WSL_INTEROP`, `/proc/sys/fs/binfmt_misc/WSLInterop` or the kernel
+  release. Your Windows identity comes from Windows itself (`cmd.exe` via interop: `%USERPROFILE%`,
+  `%USERNAME%`, `%CLAUDE_CONFIG_DIR%`), and the paths are mapped with `wslpath` (or the
+  `[automount] root` in `/etc/wsl.conf`). With interop disabled, the readable profiles under
+  `/mnt/c/Users` are used instead. Windows sources are named `<windows-user>@windows`.
+
+A directory counts only if it has a readable `projects/` folder or a `history.jsonl`. Links are
+resolved, so a `~/.claude` symlinked into the Windows profile is read once, and a directory
+already in `sources` is not added again. Other people's directories are never readable, and
+other WSL distributions' file systems are not visible from inside WSL: add them with
+`-claude-dir` if you have them mounted.
+
+```sh
+./bin/csb sources                                 # what is being read, and from where
+./bin/csb -claude-dir /mnt/d/backup/.claude       # add a directory (repeatable)
+./bin/csb -claude-dir old=/mnt/d/backup/.claude   # ... under the source name "old"
+./bin/csb -no-discover                            # only the configured sources
+```
+
+Set `discover: false` in `config.yml` to turn discovery off permanently. Note that a
+`~/.claude-*` folder that is a *copy* of `~/.claude` (a backup) is read as a separate source, so
+its sessions are counted twice; move it or turn discovery off.
 
 ## Team usage
 
@@ -121,6 +153,8 @@ US-only inference (`inference_geo: us`, ×1.1) are applied per response.
 
 - `sources`: one entry per `~/.claude` directory. Point extra sources at copies of
   teammates' `~/.claude/projects` folders to compare usage across people.
+- `discover`: also read the other Claude directories found on this machine, including the
+  Windows profile's under WSL (default `true`); see "All of your sessions on this machine".
 - `default_tags`: seed vocabulary for classification. Tags and notes are stored in
   `data/enrichment.yml`.
 - `team_dirs`: folders of `csb export` output, one sub-folder per person.

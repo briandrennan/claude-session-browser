@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -298,7 +299,8 @@ var (
 	reTag         = regexp.MustCompile(`(?s)<(local-command-stdout|bash-stdout|bash-stderr|bash-input)>(.*?)</(local-command-stdout|bash-stdout|bash-stderr|bash-input)>`)
 	reReminder    = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
 	reAgentMsg    = regexp.MustCompile(`(?s)<agent-message\b.*?</agent-message>`)
-	reMemoryPath  = regexp.MustCompile(`(/[^\s"'<>()]*?(?:/memory/[^\s"'<>()]+\.md|CLAUDE(?:\.local)?\.md|/\.claude/rules/[^\s"'<>()]+\.md))`)
+	// Unix paths, and Windows ones (C:\Users\a\.claude\CLAUDE.md) from Claude Code on Windows.
+	reMemoryPath = regexp.MustCompile(`((?:/|\b[A-Za-z]:\\)[^\s"'<>()]*?(?:[/\\]memory[/\\][^\s"'<>()]+\.md|CLAUDE(?:\.local)?\.md|[/\\]\.claude[/\\]rules[/\\][^\s"'<>()]+\.md))`)
 )
 
 func (st *state) user(rl *rawLine, actor string, inAgent bool) {
@@ -1033,15 +1035,21 @@ func toolSummary(name string, input json.RawMessage) string {
 	return ""
 }
 
+// slashPath turns a Windows path (C:\Users\a\CLAUDE.md, recorded by Claude Code on
+// Windows) into a forward-slash one so the checks below work for both.
+func slashPath(p string) string { return strings.ReplaceAll(p, `\`, "/") }
+
 func isMemoryPath(p string) bool {
 	if p == "" || !strings.HasSuffix(p, ".md") {
 		return false
 	}
-	base := filepath.Base(p)
+	p = slashPath(p)
+	base := path.Base(p)
 	return base == "CLAUDE.md" || base == "CLAUDE.local.md" || strings.Contains(p, "/memory/") || strings.Contains(p, "/.claude/rules/")
 }
 
 func memoryKind(p string) string {
+	p = slashPath(p)
 	switch {
 	case strings.Contains(p, "/memory/"):
 		return "auto-memory"
@@ -1085,7 +1093,11 @@ func projectName(cwd string) string {
 	if cwd == "" {
 		return "(unknown)"
 	}
-	return filepath.Base(cwd)
+	p := strings.TrimRight(slashPath(cwd), "/")
+	if p == "" {
+		return "/"
+	}
+	return path.Base(p)
 }
 
 func firstGroup(re *regexp.Regexp, s string) string {

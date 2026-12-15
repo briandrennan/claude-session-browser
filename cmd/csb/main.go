@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/bdrennan/claude-session-browser/internal/classify"
 	"github.com/bdrennan/claude-session-browser/internal/config"
+	"github.com/bdrennan/claude-session-browser/internal/discover"
 	"github.com/bdrennan/claude-session-browser/internal/enrich"
 	"github.com/bdrennan/claude-session-browser/internal/export"
 	"github.com/bdrennan/claude-session-browser/internal/server"
@@ -26,15 +28,19 @@ import (
 	"github.com/bdrennan/claude-session-browser/web"
 )
 
-const usage = `usage: csb [-config config.yml] [-listen addr] <command> [flags]
+const usage = `usage: csb [-config config.yml] [-listen addr] [-claude-dir dir]... [-no-discover] <command> [flags]
 
-  -config   path to config file (default config.yml)
-  -listen   address for serve, overriding the config's listen:
-            host:port, or a bare port for 127.0.0.1:<port>
+  -config       path to config file (default config.yml)
+  -listen       address for serve, overriding the config's listen:
+                host:port, or a bare port for 127.0.0.1:<port>
+  -claude-dir   an extra Claude directory to read, as path or name=path (repeatable)
+  -no-discover  read only the configured sources: skip ~/.claude-*, $CLAUDE_CONFIG_DIR
+                and, under WSL, the Windows profile's .claude
 
 commands:
   serve            run the web UI (default)
   list             print indexed sessions
+  sources          print the Claude directories being read
   dump <id>        print one session's parsed detail as JSON
   export           copy your transcripts into a shared team folder
   classify         suggest purpose tags for unclassified sessions
@@ -44,6 +50,9 @@ commands:
 func main() {
 	cfgPath := flag.String("config", "config.yml", "path to config file")
 	listen := flag.String("listen", "", "serve address (host:port or port), overrides the config")
+	var claudeDirs multiFlag
+	flag.Var(&claudeDirs, "claude-dir", "extra Claude directory, path or name=path (repeatable)")
+	noDiscover := flag.Bool("no-discover", false, "skip discovery of other Claude directories")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
 	args := flag.Args()
@@ -62,9 +71,29 @@ func main() {
 			cfg.Listen = "127.0.0.1:" + *listen
 		}
 	}
-	// export does not need the index.
+	for _, d := range claudeDirs {
+		if err := cfg.AddSource(d); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if *noDiscover {
+		off := false
+		cfg.Discover = &off
+	}
+	// export does not need the index (and reads one directory, -claude).
 	if cmd == "export" {
 		runExport(args)
+		return
+	}
+
+	if cfg.DiscoverOn() {
+		cfg.RunDiscovery(discover.Roots(discover.System()))
+		for _, s := range cfg.Discovered {
+			log.Printf("discovered %s source %q at %s", s.Origin, s.Name, s.Path)
+		}
+	}
+	if cmd == "sources" {
+		printSources(cfg)
 		return
 	}
 
@@ -138,6 +167,31 @@ func main() {
 	default:
 		flag.Usage()
 		os.Exit(2)
+	}
+}
+
+func printSources(cfg *config.Config) {
+	configured := map[string]bool{}
+	for _, s := range cfg.Sources {
+		configured[s.Name] = true
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tORIGIN\tPATH")
+	for _, s := range cfg.AllSources() {
+		origin := s.Origin
+		switch {
+		case origin != "":
+			origin = "discovered (" + origin + ")"
+		case configured[s.Name]:
+			origin = "configured"
+		default:
+			origin = "team"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, origin, s.Path)
+	}
+	tw.Flush()
+	if runtime.GOOS == "linux" && discover.IsWSL() && !cfg.DiscoverOn() {
+		fmt.Println("\nRunning under WSL with discovery off: the Windows profile's .claude is not read.")
 	}
 }
 

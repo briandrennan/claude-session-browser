@@ -12,6 +12,11 @@ sources:
   - name: brian
     path: ~/.claude
 
+# Also read every other Claude directory you can read on this machine: $CLAUDE_CONFIG_DIR,
+# ~/.claude-*, ~/.config/claude and, under WSL, the same in your Windows profile.
+# `csb sources` lists them; `-no-discover` turns this off for one run.
+#discover: true
+
 # Team folders written by `csb export -dest <dir> -name <person>`; every
 # <dir>/<person>/projects becomes a source named <person>.
 team_dirs: []

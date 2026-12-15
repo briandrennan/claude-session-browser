@@ -288,7 +288,7 @@ func ExpandHome(p string) (string, error) {
 }
 
 func Default() *Config {
-	user := os.Getenv("USER")
+	user := discover.UserName()
 	if user == "" {
 		user = "me"
 	}

@@ -93,3 +93,19 @@ func TestDriveToMount(t *testing.T) {
 		}
 	}
 }
+
+func TestUserNameFallsBackToUSERNAME(t *testing.T) {
+	cases := []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"USER": "ann", "USERNAME": "Ann"}, "ann"},
+		{map[string]string{"USERNAME": "Ann"}, "Ann"},
+		{map[string]string{}, ""},
+	}
+	for _, c := range cases {
+		if got := userName(func(k string) string { return c.env[k] }); got != c.want {
+			t.Errorf("userName(%v) = %q, want %q", c.env, got, c.want)
+		}
+	}
+}

@@ -4,7 +4,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
+import { HeadRow, Section } from '@/components/section'
 import { useFetch } from '@/hooks/use-fetch'
 import { api, type PriceRow, type PricingCheck } from '@/lib/api'
 import { dateTime } from '@/lib/format'
@@ -27,7 +28,6 @@ export function PricingPage() {
   const [checking, setChecking] = useState(false)
   const current = check ?? info.data?.check
 
-  // Group rows by match; newest first within each model.
   const groups = useMemo(() => {
     const m = new Map<string, PriceRow[]>()
     for (const r of info.data?.table.models ?? []) m.set(r.match, [...(m.get(r.match) ?? []), r])
@@ -108,78 +108,66 @@ export function PricingPage() {
       </Card>
 
       {unpriced.length > 0 && (
-        <Card className="border-[var(--serious)]">
-          <CardHeader>
-            <CardTitle>Unpriced models in your data</CardTitle>
-            <CardDescription>These model ids match no row, so their usage counts as $0. Add rows to the table.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            {unpriced.map((s) => (
-              <Badge key={s.model} variant="outline" className="font-mono">
-                {s.model}
-              </Badge>
-            ))}
-          </CardContent>
-        </Card>
+        <Section
+          title="Unpriced models in your data"
+          description="These model ids match no row, so their usage counts as $0. Add rows to the table."
+          className="border-[var(--serious)]"
+          contentClassName="flex flex-wrap gap-2"
+        >
+          {unpriced.map((s) => (
+            <Badge key={s.model} variant="outline" className="font-mono">
+              {s.model}
+            </Badge>
+          ))}
+        </Section>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Rate table</CardTitle>
-          <CardDescription>USD per million tokens. Rows without a date apply from the beginning. Models seen in your transcripts are marked.</CardDescription>
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Model</TableHead>
-                <TableHead>Effective</TableHead>
-                <TableHead className="text-right">Input</TableHead>
-                <TableHead className="text-right">Cache write 5m</TableHead>
-                <TableHead className="text-right">Cache write 1h</TableHead>
-                <TableHead className="text-right">Cache read</TableHead>
-                <TableHead className="text-right">Output</TableHead>
-                <TableHead>Modifiers</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {groups.flatMap(([match, rows]) =>
-                rows.map((r, i) => {
-                  const used = seen.some((s) => s.priced && s.label === rows[0].label)
-                  const mods = [
-                    r.longAbove ? `>${(r.longAbove / 1000).toFixed(0)}K prompt: ${p(r.longInput)} / ${p(r.longOutput)}` : '',
-                    r.fastMultiplier ? `fast ×${r.fastMultiplier}` : '',
-                    ...Object.entries(r.geoMultipliers ?? {}).map(([g, m]) => `${g} ×${m}`),
-                  ].filter(Boolean)
-                  return (
-                    <TableRow key={`${match}-${i}`} className={i > 0 ? 'text-muted-foreground' : ''}>
-                      <TableCell>
-                        {i === 0 && (
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium">{r.label}</span>
-                            {used && <span className="size-1.5 rounded-full bg-[var(--sequential)]" title="seen in your transcripts" />}
-                          </div>
-                        )}
-                        {i === 0 && <div className="font-mono text-[10px] text-muted-foreground">{match}*</div>}
+      <Section
+        title="Rate table"
+        description="USD per million tokens. Rows without a date apply from the beginning. Models seen in your transcripts are marked."
+        contentClassName="overflow-x-auto"
+      >
+        <Table>
+          <HeadRow
+            cols={['Model', 'Effective', ['Input', 'text-right'], ['Cache write 5m', 'text-right'], ['Cache write 1h', 'text-right'], ['Cache read', 'text-right'], ['Output', 'text-right'], 'Modifiers']}
+          />
+          <TableBody>
+            {groups.flatMap(([match, rows]) =>
+              rows.map((r, i) => {
+                const used = seen.some((s) => s.priced && s.label === rows[0].label)
+                const mods = [
+                  r.longAbove ? `>${(r.longAbove / 1000).toFixed(0)}K prompt: ${p(r.longInput)} / ${p(r.longOutput)}` : '',
+                  r.fastMultiplier ? `fast ×${r.fastMultiplier}` : '',
+                  ...Object.entries(r.geoMultipliers ?? {}).map(([g, m]) => `${g} ×${m}`),
+                ].filter(Boolean)
+                return (
+                  <TableRow key={`${match}-${i}`} className={i > 0 ? 'text-muted-foreground' : ''}>
+                    <TableCell>
+                      {i === 0 && (
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium">{r.label}</span>
+                          {used && <span className="size-1.5 rounded-full bg-[var(--sequential)]" title="seen in your transcripts" />}
+                        </div>
+                      )}
+                      {i === 0 && <div className="font-mono text-[10px] text-muted-foreground">{match}*</div>}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs whitespace-nowrap">
+                      {r.from ? `from ${r.from}` : 'since launch'}
+                      {i > 0 && ' (superseded)'}
+                    </TableCell>
+                    {[r.input, r.cacheWrite5m, r.cacheWrite1h, r.cacheRead, r.output].map((v, k) => (
+                      <TableCell key={k} className="text-right font-mono text-xs tabular-nums">
+                        {p(v)}
                       </TableCell>
-                      <TableCell className="font-mono text-xs whitespace-nowrap">
-                        {r.from ? `from ${r.from}` : 'since launch'}
-                        {i > 0 && ' (superseded)'}
-                      </TableCell>
-                      {[r.input, r.cacheWrite5m, r.cacheWrite1h, r.cacheRead, r.output].map((v, k) => (
-                        <TableCell key={k} className="text-right font-mono text-xs tabular-nums">
-                          {p(v)}
-                        </TableCell>
-                      ))}
-                      <TableCell className="text-xs text-muted-foreground">{mods.join(' · ')}</TableCell>
-                    </TableRow>
-                  )
-                }),
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-    </div>
+                    ))}
+                    <TableCell className="text-xs text-muted-foreground">{mods.join(' · ')}</TableCell>
+                  </TableRow>
+                )
+              }),
+            )}
+          </TableBody>
+        </Table>
+    </Section>
+  </div>
   )
 }

@@ -1,8 +1,8 @@
 import { memo, useState } from 'react'
-import { Bot, ChevronDown, ChevronRight } from 'lucide-react'
-import { Collapsible, ToolCallDetail, ToolResultView } from '@/components/tool-call'
+import { Bot } from 'lucide-react'
+import { Chevron, Collapsible, ToolCallDetail, ToolResultView } from '@/components/tool-call'
 import { ToolHits } from '@/components/tool-filter'
-import { callStatus, hasInput as hasInputValue, statusBg, useFullCall } from '@/lib/tool-call'
+import { callStatus, hasInput, statusBg, useFullCall } from '@/lib/tool-call'
 import type { AgentInfo, SearchCall, SessionEvent, Usage } from '@/lib/api'
 import { time, tokens } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -10,6 +10,8 @@ import { cn } from '@/lib/utils'
 export const USER = 'user'
 export const MAIN = 'main'
 export const SYSTEM = 'system'
+
+const SYSTEM_LABEL: Record<string, string> = { compact: 'context compacted', notification: 'notification', meta: 'injected context' }
 
 function UsageNote({ u }: { u: Usage }) {
   const written = u.cacheWrite5m + u.cacheWrite1h
@@ -78,11 +80,9 @@ export const TranscriptRow = memo(function TranscriptRow({ e, agent, agentColor,
       case 'tool_use':
         return <ToolRow e={e} sessionId={sessionId} toolInputs={toolInputs} onOpenAgent={onOpenAgent} hits={hits} />
       case 'compact':
-        return <SystemLine label="context compacted" text={e.text} />
       case 'notification':
-        return <SystemLine label="notification" text={e.text} />
       case 'meta':
-        return <SystemLine label="injected context" text={e.text} />
+        return <SystemLine label={SYSTEM_LABEL[e.kind]} text={e.text} />
       case 'attachment':
         return <SystemLine label={`attachment · ${e.tool}`} text={e.text} />
       case 'system':
@@ -134,9 +134,8 @@ function ToolRow({ e, sessionId, toolInputs, onOpenAgent, hits }: { e: SessionEv
   const call = useFullCall(sessionId, e.toolId)
   const r = e.result
   const status = callStatus(e)
-  const hasInput = hasInputValue(e.input)
-  const open = hasInput && (rowOpen ?? toolInputs)
-  const Chevron = open ? ChevronDown : ChevronRight
+  const has = hasInput(e.input)
+  const open = has && (rowOpen ?? toolInputs)
   const title = (
     <>
       <span className="font-semibold">{e.tool}</span>
@@ -148,14 +147,14 @@ function ToolRow({ e, sessionId, toolInputs, onOpenAgent, hits }: { e: SessionEv
       <div className="flex gap-2.5">
         <Dot className={statusBg[status]} />
         <div className="min-w-0 flex-1 font-mono text-sm break-all">
-          {hasInput ? (
+          {has ? (
             <button
               className="inline-flex max-w-full items-start gap-1 text-left hover:text-foreground"
               aria-expanded={open}
               title="Show tool input"
               onClick={() => setRowOpen(!open)}
             >
-              <Chevron className="mt-1 size-3 shrink-0 text-muted-foreground" />
+              <Chevron open={open} className="mt-1 size-3" />
               <span>{title}</span>
             </button>
           ) : (

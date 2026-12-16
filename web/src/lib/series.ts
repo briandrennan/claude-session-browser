@@ -168,10 +168,9 @@ function hierarchical(ranked: string[], totals: Map<string, number>, o: Opts, pa
     })
     return { series, groups, kept }
   }
-  const safe = touchingOk
 
   let plan = stable && build(stable)
-  if (!plan || !safe(plan.series)) {
+  if (!plan || !touchingOk(plan.series)) {
     // Re-pack: slots in stack order make each parent boundary a validated base pair. Shades
     // move off the base lightness, so a boundary can still fail (light shade on light shade):
     // then drop a shade from the parent with more until it clears — two single-member parents
@@ -179,7 +178,7 @@ function hierarchical(ranked: string[], totals: Map<string, number>, o: Opts, pa
     if (stable && o.grouping !== 'model') pinSlots(order.map((p) => p.id))
     const packed = order.map((_, i) => i)
     plan = build(packed)
-    for (let guard = 0; guard < HIER_MAX * 2 && !safe(plan.series); guard++) {
+    for (let guard = 0; guard < HIER_MAX * 2 && !touchingOk(plan.series); guard++) {
       const s = plan.series
       const i = s.findIndex((x, j) => j > 0 && !pairOk(s[j - 1].color, x.color))
       const count = (id: string) => s.filter((x) => x.parent === id).length

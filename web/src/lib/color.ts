@@ -5,6 +5,7 @@ export type Oklch = { l: number; c: number; h: number }
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x))
 const toLinear = (u: number) => (u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4)
 const fromLinear = (u: number) => (u <= 0.0031308 ? u * 12.92 : 1.055 * u ** (1 / 2.4) - 0.055)
+const labDist = (x: number[], y: number[]) => 100 * Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2])
 
 export function hexToRgb(hex: string): [number, number, number] {
   const h = hex.replace('#', '')
@@ -39,8 +40,10 @@ function oklabToLinear([L, a, b]: number[]): [number, number, number] {
   ]
 }
 
+const hexToLinear = (hex: string) => hexToRgb(hex).map((v) => toLinear(v / 255))
+
 export function hexToOklab(hex: string): [number, number, number] {
-  return linearToOklab(hexToRgb(hex).map((v) => toLinear(v / 255)))
+  return linearToOklab(hexToLinear(hex))
 }
 
 export function oklabToHex(lab: number[]): string {
@@ -78,11 +81,7 @@ export function oklchToHex(k: Oklch): string {
 }
 
 // OKLab distance x100 (the dataviz validator's Delta E, unsimulated vision).
-export function deltaE(a: string, b: string): number {
-  const x = hexToOklab(a)
-  const y = hexToOklab(b)
-  return 100 * Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2])
-}
+export const deltaE = (a: string, b: string) => labDist(hexToOklab(a), hexToOklab(b))
 
 // Mix in OKLab: `t` is the share of `b`.
 export function mix(a: string, b: string, t: number): string {
@@ -92,11 +91,10 @@ export function mix(a: string, b: string, t: number): string {
 }
 
 export function luminance(hex: string): number {
-  const [r, g, b] = hexToRgb(hex).map((v) => toLinear(v / 255))
+  const [r, g, b] = hexToLinear(hex)
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-// WCAG contrast ratio.
 export function contrast(a: string, b: string): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((p, q) => q - p)
   return (hi + 0.05) / (lo + 0.05)
@@ -128,16 +126,12 @@ const MACHADO = {
 export type Cvd = keyof typeof MACHADO
 
 function simulatedOklab(hex: string, kind: Cvd) {
-  const lin = hexToRgb(hex).map((v) => toLinear(v / 255))
+  const lin = hexToLinear(hex)
   return linearToOklab(MACHADO[kind].map((row) => clamp01(row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2])))
 }
 
 // OKLab distance x100 under simulated protanopia / deuteranopia.
-export function cvdDeltaE(a: string, b: string, kind: Cvd): number {
-  const x = simulatedOklab(a, kind)
-  const y = simulatedOklab(b, kind)
-  return 100 * Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2])
-}
+export const cvdDeltaE = (a: string, b: string, kind: Cvd) => labDist(simulatedOklab(a, kind), simulatedOklab(b, kind))
 
 // Worse of protan and deutan (the validator's CVD separation figure).
 export const cvdMin = (a: string, b: string) => Math.min(cvdDeltaE(a, b, 'protan'), cvdDeltaE(a, b, 'deutan'))
@@ -148,7 +142,6 @@ export const GATE = { normal: 15, cvdTarget: 8, cvdFloor: 6 } as const
 
 export const pairOk = (a: string, b: string, cvd: number = GATE.cvdFloor) => deltaE(a, b) >= GATE.normal && cvdMin(a, b) >= cvd
 
-// Every neighbor pair of a stack (bottom first) clears the gates.
 export const adjacentOk = (colors: readonly string[], cvd: number = GATE.cvdFloor) =>
   colors.every((c, i) => i === 0 || pairOk(colors[i - 1], c, cvd))
 

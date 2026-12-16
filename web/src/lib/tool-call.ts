@@ -1,6 +1,8 @@
 import { useCallback, useState } from 'react'
 import { api, type SessionEvent, type ToolCallFull } from '@/lib/api'
 
+export const SHOW_STEP = 25
+
 export type CallStatus = 'ok' | 'error' | 'rejected' | 'pending'
 
 export const callStatus = (e: SessionEvent): CallStatus => {
@@ -17,7 +19,6 @@ export const statusBg: Record<CallStatus, string> = {
 
 export type FullCall = { data?: ToolCallFull; loading: boolean; error?: string; load: () => void; canLoad: boolean }
 
-// Fetches the uncut input/output once and keeps it in component state.
 export function useFullCall(sessionId: string, toolId?: string): FullCall {
   const [state, setState] = useState<{ data?: ToolCallFull; loading: boolean; error?: string }>({ loading: false })
   const { data, loading } = state
@@ -30,12 +31,6 @@ export function useFullCall(sessionId: string, toolId?: string): FullCall {
     )
   }, [sessionId, toolId, data, loading])
   return { ...state, load, canLoad: !!toolId }
-}
-
-export function toggled<T>(s: Set<T>, k: T) {
-  const n = new Set(s)
-  if (!n.delete(k)) n.add(k)
-  return n
 }
 
 // Redacted exports often carry `{}`; treat that like no input.

@@ -19,9 +19,7 @@ type Props = {
   onPreview?: (p: RedactionPreview) => void
 }
 
-// PromptEditor lists the prompts a person typed in a session and lets them rewrite or remove
-// any of them for the export (to drop foul language, names, or anything off-topic). Verbatim
-// copies of an edited prompt elsewhere in the transcript are replaced too.
+// Verbatim copies of an edited prompt elsewhere in the transcript are replaced too.
 export function PromptEditor({ sessionId, spec, edits, onEdits, onPreview }: Props) {
   const prompts = useFetch(() => api.prompts(sessionId), [sessionId])
   const [q, setQ] = useState('')

@@ -3,14 +3,13 @@ import { Link, useLocation } from 'react-router'
 import { ArrowLeft, ChevronDown, ChevronRight, Copy, Download } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { FormatPicker } from '@/components/export-dialog'
-import { exportSummary, runExport, type ExportPageState } from '@/lib/export'
+import { Section } from '@/components/section'
+import { summarize, useExporter, type ExportPageState } from '@/lib/export'
 import { PromptEditor } from '@/components/prompt-editor'
 import { RedactionEditor } from '@/components/redaction-editor'
-import { summarize } from '@/lib/export'
 import type { ExportFormat, PromptEdit, RedactionSpec, Summary } from '@/lib/api'
 import { dateTime, sessionHref } from '@/lib/format'
 
@@ -45,14 +44,11 @@ function initial(from?: ExportPageState): State | undefined {
   }
 }
 
-// ExportPage exports several sessions, each with its own redaction (or the shared settings)
-// and its own prompt edits.
 export function ExportPage() {
   const location = useLocation()
   const [state, setState] = useState<State | undefined>(() => initial(location.state as ExportPageState | undefined))
   const [open, setOpen] = useState<string>()
-  const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string }>()
+  const { busy, msg, run } = useExporter()
 
   useEffect(() => {
     document.title = 'Export · Session Browser'
@@ -81,23 +77,13 @@ export function ExportPage() {
     setState((s) => s && { ...s, per: { ...s.per, [id]: { ...s.per[id], ...p } } })
   const included = state.sessions.filter((s) => state.per[s.id]?.include)
 
-  const go = async () => {
-    setBusy(true)
-    setMsg(undefined)
-    try {
-      const t = await runExport({
-        format: state.format,
-        name: state.name,
-        redaction: state.shared,
-        sessions: included.map((s) => ({ id: s.id, redaction: state.per[s.id].custom, promptEdits: state.per[s.id].edits })),
-      })
-      setMsg({ ok: true, text: exportSummary(t) })
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message })
-    } finally {
-      setBusy(false)
-    }
-  }
+  const go = () =>
+    run({
+      format: state.format,
+      name: state.name,
+      redaction: state.shared,
+      sessions: included.map((s) => ({ id: s.id, redaction: state.per[s.id].custom, promptEdits: state.per[s.id].edits })),
+    })
 
   return (
     <div className="flex flex-col gap-6">
@@ -111,100 +97,94 @@ export function ExportPage() {
         </p>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Shared redaction</CardTitle>
-          <CardDescription>Applies to every session set to “Shared”.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <RedactionEditor value={state.shared} onChange={(shared) => patch({ shared })} />
-        </CardContent>
-      </Card>
+      <Section title="Shared redaction" description="Applies to every session set to “Shared”.">
+        <RedactionEditor value={state.shared} onChange={(shared) => patch({ shared })} />
+      </Section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>
+      <Section
+        title={
+          <>
             Sessions <span className="text-muted-foreground">({included.length} of {state.sessions.length} included)</span>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col divide-y">
-          {state.sessions.map((s) => {
-            const p = state.per[s.id] ?? { include: true, edits: [] }
-            const isOpen = open === s.id
-            const spec = p.custom ?? state.shared
-            return (
-              <div key={s.id} className="flex flex-col gap-3 py-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <Checkbox checked={p.include} disabled={s.archived} onCheckedChange={(v) => patchOne(s.id, { include: v === true })} />
-                  <button className="flex items-center gap-1 text-left" onClick={() => setOpen(isOpen ? undefined : s.id)} aria-expanded={isOpen}>
-                    {isOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
-                    <span className="font-medium">{s.title}</span>
-                  </button>
+          </>
+        }
+        contentClassName="flex flex-col divide-y"
+      >
+        {state.sessions.map((s) => {
+          const p = state.per[s.id] ?? { include: true, edits: [] }
+          const isOpen = open === s.id
+          const spec = p.custom ?? state.shared
+          return (
+            <div key={s.id} className="flex flex-col gap-3 py-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <Checkbox checked={p.include} disabled={s.archived} onCheckedChange={(v) => patchOne(s.id, { include: v === true })} />
+                <button className="flex items-center gap-1 text-left" onClick={() => setOpen(isOpen ? undefined : s.id)} aria-expanded={isOpen}>
+                  {isOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+                  <span className="font-medium">{s.title}</span>
+                </button>
+                <span className="text-xs text-muted-foreground">
+                  {s.project} · {dateTime(s.start)} · {s.userPrompts} prompts
+                </span>
+                {s.archived && <Badge variant="outline">archived: no transcript</Badge>}
+                <span className="ml-auto flex items-center gap-2">
                   <span className="text-xs text-muted-foreground">
-                    {s.project} · {dateTime(s.start)} · {s.userPrompts} prompts
+                    {summarize(spec)}
+                    {p.edits.length > 0 && ` · ${p.edits.length} prompt edit${p.edits.length > 1 ? 's' : ''}`}
                   </span>
-                  {s.archived && <Badge variant="outline">archived: no transcript</Badge>}
-                  <span className="ml-auto flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">
-                      {summarize(spec)}
-                      {p.edits.length > 0 && ` · ${p.edits.length} prompt edit${p.edits.length > 1 ? 's' : ''}`}
-                    </span>
-                    <Button
-                      size="xs"
-                      variant={p.custom ? 'ghost' : 'secondary'}
-                      onClick={() => patchOne(s.id, { custom: undefined })}
-                    >
-                      Shared
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant={p.custom ? 'secondary' : 'ghost'}
-                      onClick={() => {
-                        patchOne(s.id, { custom: p.custom ?? structuredClone(state.shared) })
-                        setOpen(s.id)
-                      }}
-                    >
-                      Custom
-                    </Button>
-                  </span>
-                </div>
-                {isOpen && !s.archived && (
-                  <div className="flex flex-col gap-4 rounded-lg border bg-muted/30 p-4">
-                    <div className="flex items-center gap-2 text-sm">
-                      <Link to={sessionHref(s.id, s.title)} className="text-xs underline" target="_blank">
-                        Open session
-                      </Link>
-                    </div>
-                    {p.custom ? (
-                      <div className="flex flex-col gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium">This session's redaction</span>
-                          <Button size="xs" variant="ghost" onClick={() => patchOne(s.id, { custom: structuredClone(state.shared) })}>
-                            <Copy /> Reset to shared
-                          </Button>
-                        </div>
-                        <RedactionEditor value={p.custom} onChange={(custom) => patchOne(s.id, { custom })} matches={p.matches} />
-                      </div>
-                    ) : (
-                      <p className="text-xs text-muted-foreground">Uses the shared redaction. Choose “Custom” to give this session its own.</p>
-                    )}
-                    <div className="flex flex-col gap-2">
-                      <span className="text-sm font-medium">Prompts</span>
-                      <PromptEditor
-                        sessionId={s.id}
-                        spec={spec}
-                        edits={p.edits}
-                        onEdits={(edits) => patchOne(s.id, { edits })}
-                        onPreview={(pv) => patchOne(s.id, { matches: pv.stats.ruleMatches })}
-                      />
-                    </div>
-                  </div>
-                )}
+                  <Button
+                    size="xs"
+                    variant={p.custom ? 'ghost' : 'secondary'}
+                    onClick={() => patchOne(s.id, { custom: undefined })}
+                  >
+                    Shared
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant={p.custom ? 'secondary' : 'ghost'}
+                    onClick={() => {
+                      patchOne(s.id, { custom: p.custom ?? structuredClone(state.shared) })
+                      setOpen(s.id)
+                    }}
+                  >
+                    Custom
+                  </Button>
+                </span>
               </div>
-            )
-          })}
-        </CardContent>
-      </Card>
+              {isOpen && !s.archived && (
+                <div className="flex flex-col gap-4 rounded-lg border bg-muted/30 p-4">
+                  <div className="flex items-center gap-2 text-sm">
+                    <Link to={sessionHref(s.id, s.title)} className="text-xs underline" target="_blank">
+                      Open session
+                    </Link>
+                  </div>
+                  {p.custom ? (
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium">This session's redaction</span>
+                        <Button size="xs" variant="ghost" onClick={() => patchOne(s.id, { custom: structuredClone(state.shared) })}>
+                          <Copy /> Reset to shared
+                        </Button>
+                      </div>
+                      <RedactionEditor value={p.custom} onChange={(custom) => patchOne(s.id, { custom })} matches={p.matches} />
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">Uses the shared redaction. Choose “Custom” to give this session its own.</p>
+                  )}
+                  <div className="flex flex-col gap-2">
+                    <span className="text-sm font-medium">Prompts</span>
+                    <PromptEditor
+                      sessionId={s.id}
+                      spec={spec}
+                      edits={p.edits}
+                      onEdits={(edits) => patchOne(s.id, { edits })}
+                      onPreview={(pv) => patchOne(s.id, { matches: pv.stats.ruleMatches })}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </Section>
 
       <div className="sticky bottom-0 flex flex-wrap items-center gap-3 border-t bg-background/90 py-3 backdrop-blur">
         <FormatPicker value={state.format} onChange={(format) => patch({ format })} />

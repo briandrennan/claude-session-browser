@@ -55,10 +55,11 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [exporting, setExporting] = useState(false)
 
-  const options = useMemo(
-    () => Object.fromEntries(KEYS.map((k) => [k, [...new Set([...(k === 'tag' ? vocabulary : []), ...sessions.flatMap(FIELDS[k])])].sort()])) as Record<Field, string[]>,
-    [sessions, vocabulary],
-  )
+  // Tag options also offer vocabulary that no session uses yet.
+  const options = useMemo(() => {
+    const values = (k: Field) => [...(k === 'tag' ? vocabulary : []), ...sessions.flatMap(FIELDS[k])]
+    return Object.fromEntries(KEYS.map((k) => [k, [...new Set(values(k))].sort()])) as Record<Field, string[]>
+  }, [sessions, vocabulary])
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()

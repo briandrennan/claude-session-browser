@@ -220,17 +220,17 @@ export function FilteredCalls({ filter: f, sessionId, onJump, actor }: { filter:
       description={perTool.join(' · ')}
       contentClassName="flex flex-col gap-1"
     >
-        {!f.calls.length && <span className="text-xs text-muted-foreground">{searching ? 'Searching…' : 'No calls match the filter.'}</span>}
-        <CallList
-          calls={f.calls}
-          shown={shown}
-          onMore={() => setPaging({ key: f.matchKey, n: shown + SHOW_STEP })}
-          sessionId={sessionId}
-          onJump={onJump}
-          actor={actor}
-          hits={f.hits}
-          showTool
-        />
+      {!f.calls.length && <span className="text-xs text-muted-foreground">{searching ? 'Searching…' : 'No calls match the filter.'}</span>}
+      <CallList
+        calls={f.calls}
+        shown={shown}
+        onMore={() => setPaging({ key: f.matchKey, n: shown + SHOW_STEP })}
+        sessionId={sessionId}
+        onJump={onJump}
+        actor={actor}
+        hits={f.hits}
+        showTool
+      />
     </Section>
   )
 }

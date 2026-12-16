@@ -28,6 +28,7 @@ export function PricingPage() {
   const [checking, setChecking] = useState(false)
   const current = check ?? info.data?.check
 
+  // Group rows by match; the server sends each model's rows newest first, which "(superseded)" relies on.
   const groups = useMemo(() => {
     const m = new Map<string, PriceRow[]>()
     for (const r of info.data?.table.models ?? []) m.set(r.match, [...(m.get(r.match) ?? []), r])
@@ -167,7 +168,7 @@ export function PricingPage() {
             )}
           </TableBody>
         </Table>
-    </Section>
-  </div>
+      </Section>
+    </div>
   )
 }

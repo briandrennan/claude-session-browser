@@ -17,17 +17,28 @@ var strictKeys = map[string]bool{
 
 var strictMessageKeys = map[string]bool{"id": true, "role": true, "model": true, "usage": true, "stop_reason": true, "type": true}
 
+var strictBlockKeys = map[string]bool{"type": true, "id": true, "name": true, "tool_use_id": true, "is_error": true}
+
 // Tool input keys kept when tool input is redacted: enough to attribute skills, agents and memory files.
 var keptInputKeys = map[string]bool{"skill": true, "subagent_type": true, "description": true, "model": true, "run_in_background": true, "file_path": true}
 
-// strictLine keeps the metrics-only allowlist of one line (whose type is in strictTypes).
-func strictLine(m map[string]any) map[string]any {
+// A subagent's .meta.json keeps its agent type and description only.
+var strictMetaKeys = map[string]bool{"agentType": true, "subagent_type": true, "description": true, "toolUseId": true, "parentToolUseId": true}
+
+// pick copies the entries of src whose keys are in keep.
+func pick(src map[string]any, keep map[string]bool) map[string]any {
 	out := map[string]any{}
-	for k, v := range m {
-		if strictKeys[k] {
+	for k, v := range src {
+		if keep[k] {
 			out[k] = v
 		}
 	}
+	return out
+}
+
+// strictLine keeps the metrics-only allowlist of one line (whose type is in strictTypes).
+func strictLine(m map[string]any) map[string]any {
+	out := pick(m, strictKeys)
 	if c, ok := m["content"].(string); ok {
 		out["content"] = placeholder(c)
 	}
@@ -42,12 +53,7 @@ func strictLine(m map[string]any) map[string]any {
 	if !ok {
 		return out
 	}
-	rm := map[string]any{}
-	for k, v := range msg {
-		if strictMessageKeys[k] {
-			rm[k] = v
-		}
-	}
+	rm := pick(msg, strictMessageKeys)
 	out["message"] = rm
 	switch c := msg["content"].(type) {
 	case string:
@@ -59,27 +65,15 @@ func strictLine(m map[string]any) map[string]any {
 			if !ok {
 				continue
 			}
-			kept := map[string]any{}
-			for _, k := range []string{"type", "id", "name", "tool_use_id", "is_error"} {
-				if v, ok := b[k]; ok {
-					kept[k] = v
-				}
-			}
+			kept := pick(b, strictBlockKeys)
 			switch b["type"] {
 			case "text":
 				kept["text"] = placeholder(fmt.Sprint(b["text"]))
 			case "thinking":
 				kept["thinking"] = ""
 			case "tool_use", "server_tool_use":
-				in := map[string]any{}
-				if src, ok := b["input"].(map[string]any); ok {
-					for k, v := range src {
-						if keptInputKeys[k] {
-							in[k] = v
-						}
-					}
-				}
-				kept["input"] = in
+				src, _ := b["input"].(map[string]any)
+				kept["input"] = pick(src, keptInputKeys)
 			case "tool_result":
 				kept["content"] = placeholder(compactJSON(b["content"]))
 			}

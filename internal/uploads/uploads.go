@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/bdrennan/claude-session-browser/internal/bundle"
 	"github.com/bdrennan/claude-session-browser/internal/config"
+	"github.com/bdrennan/claude-session-browser/internal/enrich"
 )
 
 // SourcePrefix starts the source name of every uploaded session.
@@ -49,19 +51,13 @@ type Upload struct {
 	manifest map[string]bundle.ManifestSession // by source + "/" + session id
 }
 
-// Info is the in-memory enrichment of an uploaded session.
-type Info struct {
-	Tags []string `json:"tags"`
-	Note string   `json:"note"`
-}
-
 type Manager struct {
 	cfg config.Uploads
 	run string // this process's folder
 
 	mu      sync.Mutex
 	uploads map[string]*Upload
-	enrich  map[string]Info // by source + "/" + session id
+	enrich  map[string]enrich.SessionInfo // by source + "/" + session id, without suggestions
 	closed  bool
 }
 
@@ -75,7 +71,7 @@ func New(cfg config.Uploads) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{cfg: cfg, run: run, uploads: map[string]*Upload{}, enrich: map[string]Info{}}
+	m := &Manager{cfg: cfg, run: run, uploads: map[string]*Upload{}, enrich: map[string]enrich.SessionInfo{}}
 	m.touch()
 	return m, nil
 }
@@ -242,7 +238,7 @@ func (m *Manager) Add(fileName string, r io.Reader) (*Upload, error) {
 		if len(roots) > 1 && rt.Name != "" {
 			src += "-" + bundle.SafeName(rt.Name, "root")
 		}
-		for j := 2; contains(u.Sources, src); j++ {
+		for j := 2; slices.Contains(u.Sources, src); j++ {
 			src = fmt.Sprintf("%s%s-%d", SourcePrefix, name, j)
 		}
 		u.Sources = append(u.Sources, src)
@@ -278,7 +274,7 @@ func (m *Manager) readManifests(u *Upload, data string, byPath map[string]string
 			key := src + "/" + s.ID
 			u.manifest[key] = s
 			if len(s.Tags) > 0 || s.Note != "" {
-				m.enrich[key] = Info{Tags: append([]string{}, s.Tags...), Note: s.Note}
+				m.enrich[key] = enrich.SessionInfo{Tags: append([]string{}, s.Tags...), Note: s.Note}
 			}
 		}
 		return nil
@@ -347,37 +343,25 @@ func (m *Manager) Sources() []config.Source {
 	return out
 }
 
-// IsUpload reports whether a source name belongs to an upload.
-func IsUpload(source string) bool { return strings.HasPrefix(source, SourcePrefix) }
-
 // Session returns the in-memory tags and note of an uploaded session.
-func (m *Manager) Session(source, id string) Info {
+func (m *Manager) Session(source, id string) enrich.SessionInfo {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	in := m.enrich[source+"/"+id]
-	return Info{Tags: append([]string{}, in.Tags...), Note: in.Note}
+	return enrich.SessionInfo{Tags: append([]string{}, in.Tags...), Note: in.Note}
 }
 
 // SetSession sets the in-memory tags and note of an uploaded session.
 func (m *Manager) SetSession(source, id string, tags []string, note string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.enrich[source+"/"+id] = Info{Tags: append([]string{}, tags...), Note: note}
+	m.enrich[source+"/"+id] = enrich.SessionInfo{Tags: append([]string{}, tags...), Note: note}
 }
 
 func randomID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-func contains(xs []string, x string) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
-		}
-	}
-	return false
 }
 
 func human(n int64) string {

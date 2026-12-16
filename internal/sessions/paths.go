@@ -1,37 +1,25 @@
 package sessions
 
 import (
-	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 )
 
-const maxCmdPaths = 64
+const (
+	maxCmdPaths = 64
+	maxWordLen  = 256
+)
 
-// inputPaths returns the file paths named by a tool input (file_path, notebook_path, path).
-func inputPaths(input json.RawMessage) []string {
-	var in map[string]any
-	if json.Unmarshal(input, &in) != nil {
-		return nil
-	}
+// inputPaths returns the file paths named by a tool input (see Event.Paths).
+func inputPaths(in map[string]any) []string {
 	var out []string
 	for _, k := range []string{"file_path", "notebook_path", "path"} {
-		if v, ok := in[k].(string); ok && v != "" && !contains(out, v) {
+		if v := str(in, k); v != "" && !slices.Contains(out, v) {
 			out = append(out, v)
 		}
 	}
 	return out
-}
-
-// bashPaths returns the path-like words of a Bash tool input's command.
-func bashPaths(input json.RawMessage) []string {
-	var in struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(input, &in) != nil {
-		return nil
-	}
-	return CmdPaths(in.Command)
 }
 
 var (
@@ -40,8 +28,6 @@ var (
 	envAssign  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	extSuffix  = regexp.MustCompile(`\.[A-Za-z0-9]{1,8}$`)
 )
-
-const maxWordLen = 256
 
 // shellWord is one word of a command; quoted is set when any part of it was quoted.
 type shellWord struct {
@@ -81,7 +67,7 @@ func CmdPaths(cmd string) []string {
 			if !strings.Contains(p, "/") && !fileWordRe.MatchString(p) {
 				continue
 			}
-			if !contains(out, p) {
+			if !slices.Contains(out, p) {
 				out = append(out, p)
 				if len(out) == maxCmdPaths {
 					return out

@@ -218,6 +218,3 @@ func (t *Table) Labels() map[string]string {
 	}
 	return out
 }
-
-// Effective returns the date a row takes effect, or "" for "since the beginning".
-func (r *Row) Effective() string { return r.From }

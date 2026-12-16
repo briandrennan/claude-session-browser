@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -102,11 +103,8 @@ func Roots(e Env) []Root {
 			return
 		}
 		seen[key] = r.Path
-		if n := names[r.Name]; n > 0 {
-			names[r.Name]++
-			r.Name = r.Name + "-" + itoa(n+1)
-		} else {
-			names[r.Name] = 1
+		if names[r.Name]++; names[r.Name] > 1 {
+			r.Name += "-" + strconv.Itoa(names[r.Name])
 		}
 		e.logf("discover: found %s directory %s (source %q)", r.Origin, r.Path, r.Name)
 		out = append(out, r)
@@ -286,13 +284,6 @@ func lastWinElem(p string) string {
 		return p[i+1:]
 	}
 	return p
-}
-
-func itoa(n int) string {
-	if n < 10 {
-		return string(rune('0' + n))
-	}
-	return itoa(n/10) + string(rune('0'+n%10))
 }
 
 // automountRoot reads [automount] root from /etc/wsl.conf (default "/mnt/").

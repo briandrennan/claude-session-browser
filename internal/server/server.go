@@ -7,10 +7,11 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,27 +49,27 @@ func New(cfg *config.Config, ix *sessions.Index, es *enrich.Store, runner *class
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/meta", s.meta)
-	mux.HandleFunc("GET /api/sources", s.sources)
-	mux.HandleFunc("GET /api/sessions", s.listSessions)
-	mux.HandleFunc("GET /api/sessions/{id}", s.getSession)
-	mux.HandleFunc("GET /api/sessions/{id}/tools/{toolId}", s.getToolCall)
-	mux.HandleFunc("GET /api/sessions/{id}/search", s.searchTools)
+	mux.HandleFunc("GET /api/meta", s.refreshed(s.meta))
+	mux.HandleFunc("GET /api/sources", s.refreshed(s.sources))
+	mux.HandleFunc("GET /api/sessions", s.refreshed(s.listSessions))
+	mux.HandleFunc("GET /api/sessions/{id}", s.refreshed(s.getSession))
+	mux.HandleFunc("GET /api/sessions/{id}/tools/{toolId}", s.refreshed(s.getToolCall))
+	mux.HandleFunc("GET /api/sessions/{id}/search", s.refreshed(s.searchTools))
 	mux.HandleFunc("PUT /api/sessions/{id}/enrichment", s.putEnrichment)
 	mux.HandleFunc("POST /api/sessions/{id}/suggestion/{action}", s.resolveSuggestion)
-	mux.HandleFunc("GET /api/usage", s.usage)
+	mux.HandleFunc("GET /api/usage", s.refreshed(s.usage))
 	mux.HandleFunc("POST /api/tags", s.addTag)
 	mux.HandleFunc("DELETE /api/tags/{tag}", s.deleteTag)
 	mux.HandleFunc("GET /api/classify", s.classifyStatus)
 	mux.HandleFunc("POST /api/classify", s.classify)
-	mux.HandleFunc("GET /api/sessions/{id}/prompts", s.prompts)
+	mux.HandleFunc("GET /api/sessions/{id}/prompts", s.refreshed(s.prompts))
 	mux.HandleFunc("POST /api/sessions/{id}/redaction-preview", s.redactionPreview)
 	mux.HandleFunc("POST /api/exports", s.createExport)
 	mux.HandleFunc("GET /api/exports/{token}", s.download)
 	mux.HandleFunc("GET /api/uploads", s.listUploads)
 	mux.HandleFunc("POST /api/uploads", s.addUpload)
 	mux.HandleFunc("DELETE /api/uploads/{id}", s.deleteUpload)
-	mux.HandleFunc("GET /api/pricing", s.pricing)
+	mux.HandleFunc("GET /api/pricing", s.refreshed(s.pricing))
 	mux.HandleFunc("POST /api/pricing/check", s.pricingCheck)
 	mux.Handle("/", s.spa())
 	return logRequests(sameOrigin(mux))
@@ -107,23 +108,32 @@ func (s *Server) fresh(w http.ResponseWriter) bool {
 	return true
 }
 
-func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
+// refreshed is h after a refresh of the index.
+func (s *Server) refreshed(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.fresh(w) {
+			h(w, r)
+		}
 	}
+}
+
+func (s *Server) lastCheck() *pricing.CheckResult {
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	return s.check
+}
+
+func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 	sources := []string{}
 	for _, src := range s.index.Sources() {
 		sources = append(sources, src.Name)
 	}
-	s.checkMu.Lock()
-	check := s.check
-	s.checkMu.Unlock()
 	writeJSON(w, map[string]any{
 		"tags":         s.enrich.Tags(),
 		"sources":      sources,
 		"modelLabels":  s.index.Prices().Labels(),
 		"classifier":   s.runner.Status(),
-		"pricingCheck": check,
+		"pricingCheck": s.lastCheck(),
 		"uploads":      s.uploadsMeta(),
 	})
 }
@@ -140,9 +150,6 @@ type sourceRow struct {
 }
 
 func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
-	}
 	live, archived := s.index.SourceCounts()
 	rows := []sourceRow{}
 	for _, src := range s.index.Sources() {
@@ -183,16 +190,12 @@ func (s *Server) row(sum sessions.Summary) sessionRow {
 // uploaded sessions from memory (uploads are temporary, so is what is said about them).
 func (s *Server) info(sum sessions.Summary) enrich.SessionInfo {
 	if sum.Uploaded && s.uploads != nil {
-		in := s.uploads.Session(sum.Source, sum.ID)
-		return enrich.SessionInfo{Tags: in.Tags, Note: in.Note}
+		return s.uploads.Session(sum.Source, sum.ID)
 	}
 	return s.enrich.Session(sum.ID)
 }
 
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
-	}
 	from, to, err := parseRange(r)
 	if err != nil {
 		httpError(w, err, http.StatusBadRequest)
@@ -207,16 +210,9 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
-	}
 	d, err := s.index.Detail(r.PathValue("id"))
-	if errors.Is(err, os.ErrNotExist) {
-		httpError(w, err, http.StatusNotFound)
-		return
-	}
 	if err != nil {
-		httpError(w, err, http.StatusInternalServerError)
+		fail(w, err)
 		return
 	}
 	row := s.row(d.Summary)
@@ -229,41 +225,25 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getToolCall(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
-	}
 	c, err := s.index.ToolCall(r.PathValue("id"), r.PathValue("toolId"))
-	if errors.Is(err, os.ErrNotExist) {
-		httpError(w, err, http.StatusNotFound)
-		return
-	}
 	if err != nil {
-		httpError(w, err, http.StatusInternalServerError)
+		fail(w, err)
 		return
 	}
 	writeJSON(w, c)
 }
 
 func (s *Server) searchTools(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
-	}
 	v := r.URL.Query()
 	res, err := s.index.Search(r.Context(), r.PathValue("id"), sessions.SearchQuery{
 		Q: v.Get("q"), Engine: v.Get("engine"), Case: v.Get("case"), Scope: v.Get("scope"),
 		Literal: v.Get("literal") == "1" || v.Get("literal") == "true",
 	})
-	var bad *sessions.SearchError
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		httpError(w, err, http.StatusNotFound)
-	case errors.As(err, &bad):
-		httpError(w, err, http.StatusBadRequest)
-	case err != nil:
-		httpError(w, err, http.StatusInternalServerError)
-	default:
-		writeJSON(w, res)
+	if err != nil {
+		fail(w, err)
+		return
 	}
+	writeJSON(w, res)
 }
 
 func (s *Server) putEnrichment(w http.ResponseWriter, r *http.Request) {
@@ -384,9 +364,6 @@ func (s *Server) classify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pricing(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
-	}
 	t := s.index.Prices()
 	// Models seen in transcripts, with whether the table prices them.
 	type seen struct {
@@ -401,7 +378,7 @@ func (s *Server) pricing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := []seen{}
-	for m := range models {
+	for _, m := range slices.Sorted(maps.Keys(models)) {
 		row, ok := t.Lookup(m, time.Now())
 		sm := seen{Model: m, Priced: ok}
 		if ok {
@@ -409,11 +386,7 @@ func (s *Server) pricing(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, sm)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
-	s.checkMu.Lock()
-	check := s.check
-	s.checkMu.Unlock()
-	writeJSON(w, map[string]any{"table": t, "seen": out, "check": check, "pageUrl": pricing.PageURL})
+	writeJSON(w, map[string]any{"table": t, "seen": out, "check": s.lastCheck(), "pageUrl": pricing.PageURL})
 }
 
 func (s *Server) pricingCheck(w http.ResponseWriter, r *http.Request) {
@@ -421,9 +394,6 @@ func (s *Server) pricingCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
-	}
 	from, to, err := parseRange(r)
 	if err != nil {
 		httpError(w, err, http.StatusBadRequest)
@@ -515,6 +485,20 @@ func writeJSON(w http.ResponseWriter, v any) {
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		log.Printf("encode: %v", err)
 	}
+}
+
+// fail reports err with its status: 404 for a missing session or file, 400 for a bad
+// search query, else 500.
+func fail(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	var bad *sessions.SearchError
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		code = http.StatusNotFound
+	case errors.As(err, &bad):
+		code = http.StatusBadRequest
+	}
+	httpError(w, err, code)
 }
 
 func httpError(w http.ResponseWriter, err error, code int) {

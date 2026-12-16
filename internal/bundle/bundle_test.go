@@ -148,13 +148,11 @@ func zipOf(t *testing.T, entries map[string]string) []byte {
 
 func tarOf(t *testing.T, gz bool, hs ...tar.Header) []byte {
 	var buf bytes.Buffer
-	var tw *tar.Writer
 	var zw *gzip.Writer
+	tw := tar.NewWriter(&buf)
 	if gz {
 		zw = gzip.NewWriter(&buf)
 		tw = tar.NewWriter(zw)
-	} else {
-		tw = tar.NewWriter(&buf)
 	}
 	for _, h := range hs {
 		body := strings.Repeat("x", int(h.Size))

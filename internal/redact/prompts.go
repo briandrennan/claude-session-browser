@@ -1,11 +1,12 @@
 package redact
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"strings"
 	"time"
+
+	"github.com/bdrennan/claude-session-browser/internal/jsonl"
 )
 
 // Prompt is one prompt the person typed in a session's main transcript, unclipped and
@@ -20,22 +21,14 @@ type Prompt struct {
 // ListPrompts returns the typed prompts of a main transcript, in order. Slash commands,
 // command output, interruptions and injected context are not prompts.
 func ListPrompts(r io.Reader) ([]Prompt, error) {
-	br := bufio.NewReaderSize(r, 1<<20)
 	var out []Prompt
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			if p, ok := promptOf(line); ok {
-				out = append(out, p)
-			}
+	err := jsonl.Lines(r, func(line []byte) error {
+		if p, ok := promptOf(line); ok {
+			out = append(out, p)
 		}
-		if err == io.EOF {
-			return out, nil
-		}
-		if err != nil {
-			return out, err
-		}
-	}
+		return nil
+	})
+	return out, err
 }
 
 func promptOf(line []byte) (Prompt, bool) {

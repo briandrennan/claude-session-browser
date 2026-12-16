@@ -9,29 +9,24 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/bdrennan/claude-session-browser/internal/config"
 )
 
 // searchIndex builds an index over a one-session corpus with a subagent.
 func searchIndex(t *testing.T) *Index {
 	t.Helper()
-	dir := t.TempDir()
-	main := filepath.Join(dir, "s1.jsonl")
-	write(t, main, jl(t,
+	dir, main := writeSession(t,
 		toolUse(1, "u1", "toolu_a", "Bash", m{"command": "go test ./...\necho Done", "description": "run tests"}),
 		toolResult(2, "u2", "toolu_a", "ok  \tpkg\nFAIL: TestFoo\nline three\r\nFoo again"),
 		toolUse(3, "u3", "toolu_b", "Write", m{"file_path": "/x/notes.md", "content": "alpha\nbeta needle\ngamma"}),
 		toolResult(4, "u4", "toolu_b", "wrote file"),
 		toolUse(5, "u5", "toolu_c", "Read", m{"file_path": "/x/other.go", "limit": 20}),
 		toolResult(6, "u6", "toolu_c", "héllo wörld needle ünïcode"),
-	))
+	)
 	write(t, filepath.Join(dir, "s1", "subagents", "agent-ag1.jsonl"), jl(t,
 		toolUse(7, "s1", "toolu_sub", "Grep", m{"pattern": "needle"}),
 		toolResult(8, "s2", "toolu_sub", "sub needle result"),
 	))
-	cfg := config.Default()
-	return &Index{cfg: cfg, parser: &Parser{}, entries: map[string]*entry{"s1": {path: main, summary: Summary{ID: "s1"}}}}
+	return indexFor(main)
 }
 
 func engines(t *testing.T) []string {
@@ -190,15 +185,13 @@ func TestSearchBehaviour(t *testing.T) {
 }
 
 func TestSearchLimits(t *testing.T) {
-	dir := t.TempDir()
-	main := filepath.Join(dir, "s1.jsonl")
 	var lines []any
 	lines = append(lines, toolUse(1, "u0", "toolu_many", "Bash", m{"command": "x"}),
 		toolResult(2, "r0", "toolu_many", strings.Repeat("hit line\n", 30)))
 	long := strings.Repeat("a", 1000) + "TARGET" + strings.Repeat("é", 300)
 	lines = append(lines, toolUse(3, "u1", "toolu_long", "Bash", m{"command": "y"}), toolResult(4, "r1", "toolu_long", long))
-	write(t, main, jl(t, lines...))
-	ix := &Index{cfg: config.Default(), parser: &Parser{}, entries: map[string]*entry{"s1": {path: main, summary: Summary{ID: "s1"}}}}
+	_, main := writeSession(t, lines...)
+	ix := indexFor(main)
 	for _, e := range engines(t) {
 		r, err := ix.Search(context.Background(), "s1", SearchQuery{Q: "hit line|TARGET", Engine: e, Scope: "output", Case: "sensitive"})
 		if err != nil {
@@ -252,10 +245,8 @@ func TestSearchEngineSelection(t *testing.T) {
 // corpusIndex builds a session with one call whose output is text.
 func corpusIndex(t *testing.T, text string) *Index {
 	t.Helper()
-	dir := t.TempDir()
-	main := filepath.Join(dir, "s1.jsonl")
-	write(t, main, jl(t, toolUse(1, "u1", "toolu_x", "Bash", m{"command": "x"}), toolResult(2, "r1", "toolu_x", text)))
-	return &Index{cfg: config.Default(), parser: &Parser{}, entries: map[string]*entry{"s1": {path: main, summary: Summary{ID: "s1"}}}}
+	_, main := writeSession(t, toolUse(1, "u1", "toolu_x", "Bash", m{"command": "x"}), toolResult(2, "r1", "toolu_x", text))
+	return indexFor(main)
 }
 
 func hitLines(r *SearchResult) []int {

@@ -46,28 +46,27 @@ type sessionsIndex struct {
 
 // archiveFiles lists the files archived sessions of a source are built from.
 func archiveFiles(root string) []string {
+	return append([]string{filepath.Join(root, "history.jsonl")}, indexFiles(root)...)
+}
+
+func indexFiles(root string) []string {
 	files, _ := filepath.Glob(filepath.Join(root, "projects", "*", "sessions-index.json"))
-	return append([]string{filepath.Join(root, "history.jsonl")}, files...)
+	return files
 }
 
 // loadArchived returns archived entries for sessions of one source, keyed by
 // "<source>/<id>", skipping ids that still have a transcript (live).
 func loadArchived(source, root string, live map[string]bool) map[string]*entry {
-	type acc struct {
-		s       Summary
-		prompts []Event
-	}
-	byID := map[string]*acc{}
-	get := func(id string) *acc {
+	byID := map[string]*entry{}
+	get := func(id string) *entry {
 		a := byID[id]
 		if a == nil {
-			a = &acc{s: Summary{ID: id, Source: source, Archived: true}}
+			a = &entry{source: source, summary: Summary{ID: id, Source: source, Archived: true}}
 			byID[id] = a
 		}
 		return a
 	}
 
-	// Prompt history, oldest first.
 	var lines []historyLine
 	if f, err := os.Open(filepath.Join(root, "history.jsonl")); err == nil {
 		sc := bufio.NewScanner(f)
@@ -103,27 +102,22 @@ func loadArchived(source, root string, live map[string]bool) map[string]*entry {
 			continue
 		}
 		a := get(id)
-		if a.s.Cwd == "" {
-			a.s.Cwd = l.Project
+		s := &a.summary
+		if s.Cwd == "" {
+			s.Cwd = l.Project
 		}
 		text := strings.TrimSpace(l.Display)
 		a.prompts = append(a.prompts, Event{UUID: id + "-" + strconv.Itoa(i), Time: t, Actor: "user", Kind: "prompt", Text: clip(text, maxText), Truncated: len(text) > maxText})
-		if a.s.Start.IsZero() || t.Before(a.s.Start) {
-			a.s.Start = t
-		}
-		if t.After(a.s.End) {
-			a.s.End = t
-		}
-		a.s.UserPrompts++
+		widen(&s.Start, &s.End, t)
+		s.UserPrompts++
 		// Prefer the first real prompt over leading slash commands like /model.
-		if text != "" && (a.s.FirstPrompt == "" || strings.HasPrefix(a.s.FirstPrompt, "/") && !strings.HasPrefix(text, "/")) {
-			a.s.FirstPrompt = clip(text, 300)
+		if text != "" && (s.FirstPrompt == "" || strings.HasPrefix(s.FirstPrompt, "/") && !strings.HasPrefix(text, "/")) {
+			s.FirstPrompt = clip(text, 300)
 		}
 	}
 
 	// sessions-index.json: titles, branches and real start/end times.
-	files, _ := filepath.Glob(filepath.Join(root, "projects", "*", "sessions-index.json"))
-	for _, f := range files {
+	for _, f := range indexFiles(root) {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			continue
@@ -136,29 +130,29 @@ func loadArchived(source, root string, live map[string]bool) map[string]*entry {
 			if e.SessionID == "" || e.IsSidechain || live[e.SessionID] {
 				continue
 			}
-			a := get(e.SessionID)
+			s := &get(e.SessionID).summary
 			if e.ProjectPath != "" {
-				a.s.Cwd = e.ProjectPath
+				s.Cwd = e.ProjectPath
 			}
-			if !e.Created.IsZero() && (a.s.Start.IsZero() || e.Created.Before(a.s.Start)) {
-				a.s.Start = e.Created
+			if !e.Created.IsZero() && (s.Start.IsZero() || e.Created.Before(s.Start)) {
+				s.Start = e.Created
 			}
-			if e.Modified.After(a.s.End) {
-				a.s.End = e.Modified
+			if e.Modified.After(s.End) {
+				s.End = e.Modified
 			}
-			a.s.GitBranch = e.GitBranch
+			s.GitBranch = e.GitBranch
 			if e.Summary != "" && !strings.HasPrefix(e.Summary, "API Error") {
-				a.s.Title = e.Summary
+				s.Title = e.Summary
 			}
-			if a.s.FirstPrompt == "" && e.FirstPrompt != "No prompt" {
-				a.s.FirstPrompt = e.FirstPrompt
+			if s.FirstPrompt == "" && e.FirstPrompt != "No prompt" {
+				s.FirstPrompt = e.FirstPrompt
 			}
 		}
 	}
 
 	out := map[string]*entry{}
 	for id, a := range byID {
-		s := &a.s
+		s := &a.summary
 		if s.Start.IsZero() || (s.Title == "" && onlyCommands(a.prompts)) {
 			continue // e.g. a session that only ran /resume or /permissions
 		}
@@ -166,21 +160,19 @@ func loadArchived(source, root string, live map[string]bool) map[string]*entry {
 			s.End = s.Start
 		}
 		if s.Title == "" {
-			s.Title = clip(strings.SplitN(s.FirstPrompt, "\n", 2)[0], 80)
-		}
-		if s.Title == "" {
-			s.Title = "(untitled)"
+			s.Title = titleFrom(s.FirstPrompt)
 		}
 		s.Project = projectName(s.Cwd)
-		s.ActiveSeconds = activeFromPrompts(a.prompts)
+		// Gaps of idleGap or more between prompts are breaks, not activity.
+		s.ActiveSeconds = activeSeconds(a.prompts, idleGap)
 		s.Models, s.Skills, s.Tags = []string{}, []string{}, []string{}
 		// One zero-usage point per prompt puts the session on the usage timeline
 		// (session counts) without inventing tokens or cost.
-		pts := make([]UsagePoint, len(a.prompts))
+		a.raw = make([]UsagePoint, len(a.prompts))
 		for i, ev := range a.prompts {
-			pts[i] = UsagePoint{Time: ev.Time, Model: ArchivedModel, Actor: "main"}
+			a.raw[i] = UsagePoint{Time: ev.Time, Model: ArchivedModel, Actor: "main"}
 		}
-		out[source+"/"+id] = &entry{source: source, summary: *s, prompts: a.prompts, raw: pts}
+		out[source+"/"+id] = a
 	}
 	return out
 }
@@ -194,30 +186,13 @@ func onlyCommands(ev []Event) bool {
 	return true
 }
 
-// activeFromPrompts estimates active time from prompt timestamps, using the
-// same per-gap cap as live transcripts.
-func activeFromPrompts(ev []Event) int64 {
-	var d time.Duration
-	for i := 1; i < len(ev); i++ {
-		if g := ev[i].Time.Sub(ev[i-1].Time); g > 0 && g < idleGap {
-			d += min(g, activeGapCap)
-		}
-	}
-	return int64(d.Seconds())
-}
-
-// archivedDetail is the session page payload for an archived session.
 func archivedDetail(e *entry) *Detail {
 	s := e.summary
-	return &Detail{
-		Summary:  s,
-		Main:     AgentInfo{ID: "main", Type: "main thread", Description: s.Title, Start: s.Start, End: s.End, Models: []string{}},
-		Events:   nonNil(append([]Event(nil), e.prompts...)),
-		Agents:   []AgentInfo{},
-		Tools:    []ToolStat{},
-		Skills:   []SkillUse{},
-		Memories: []MemoryUse{},
-		Insights: []Insight{},
-		Models:   []ModelUsage{},
+	d := &Detail{
+		Summary: s,
+		Main:    AgentInfo{ID: "main", Type: "main thread", Description: s.Title, Start: s.Start, End: s.End, Models: []string{}},
+		Events:  append([]Event(nil), e.prompts...),
 	}
+	d.normalize()
+	return d
 }

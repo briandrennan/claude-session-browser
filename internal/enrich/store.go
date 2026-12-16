@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -171,12 +172,9 @@ func (s *Store) DeleteTag(tag string) error {
 }
 
 func (s *Store) addTag(t string) {
-	for _, x := range s.data.Tags {
-		if x == t {
-			return
-		}
+	if !slices.Contains(s.data.Tags, t) {
+		s.data.Tags = append(s.data.Tags, t)
 	}
-	s.data.Tags = append(s.data.Tags, t)
 }
 
 func (s *Store) save() error {
@@ -210,11 +208,5 @@ func normalize(tags []string) []string {
 }
 
 func without(xs []string, x string) []string {
-	out := xs[:0]
-	for _, y := range xs {
-		if y != x {
-			out = append(out, y)
-		}
-	}
-	return out
+	return slices.DeleteFunc(xs, func(y string) bool { return y == x })
 }

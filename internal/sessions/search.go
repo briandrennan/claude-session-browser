@@ -93,6 +93,7 @@ func (f *fieldMatches) add(lm lineMatch) {
 	}
 }
 
+// Indexes into a call's [2]fieldMatches.
 const (
 	fieldIn  = 0
 	fieldOut = 1

@@ -11,8 +11,8 @@ import (
 // Stop, returned by a Lines callback, ends the read early with a nil error.
 var Stop = errors.New("stop")
 
-// Lines calls fn for every non-empty line of r (terminator included), including a final
-// unterminated one. Lines have no length limit. It returns the first error of fn or the reader.
+// Lines calls fn for every line of r with its terminator (a blank line is "\n"), including a
+// final unterminated one; a partial line is delivered before a read error is returned. Lines have no length limit. It returns the first error of fn or the reader.
 func Lines(r io.Reader, fn func(line []byte) error) error {
 	br := bufio.NewReaderSize(r, 1<<20)
 	for {

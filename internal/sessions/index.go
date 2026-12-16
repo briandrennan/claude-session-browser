@@ -206,7 +206,7 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 		}
 	}
 	ix.mu.RUnlock()
-	archived := ix.loadArchives(sources, live, ephemeral)
+	archived := ix.loadArchives(sources, live)
 
 	ix.mu.Lock()
 	for _, e := range parsed {
@@ -238,13 +238,15 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 }
 
 // loadArchives returns archived sessions for every source, rebuilding a
-// source's set only when its history or sessions-index files changed. names holds
-// every source name. The returned map is the index's own: callers must not change it.
-func (ix *Index) loadArchives(sources []config.Source, found, names map[string]bool) map[string]*entry {
+// source's set only when its history or sessions-index files changed.
+// The returned map is the index's own: callers must not change it.
+func (ix *Index) loadArchives(sources []config.Source, found map[string]bool) map[string]*entry {
 	if ix.archiveSig == nil {
 		ix.archiveSig, ix.archived = map[string]string{}, map[string]*entry{}
 	}
+	names := map[string]bool{}
 	for _, src := range sources {
+		names[src.Name] = true
 		files := archiveFiles(src.Path)
 		var sb strings.Builder
 		for _, f := range files {
@@ -278,7 +280,7 @@ func (ix *Index) loadArchives(sources []config.Source, found, names map[string]b
 		}
 	}
 	for k, e := range ix.archived {
-		if _, ok := names[e.source]; !ok {
+		if !names[e.source] {
 			delete(ix.archived, k)
 			delete(ix.archiveSig, e.source)
 		}

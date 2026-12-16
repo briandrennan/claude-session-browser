@@ -226,7 +226,7 @@ func (st *state) line(rl *rawLine, agentID string) {
 			widen(&s.Start, &s.End, rl.Timestamp)
 		}
 		s.Cwd = cmp.Or(s.Cwd, rl.Cwd)
-		s.Version = cmp.Or(rl.Version, s.Version)
+		s.Version = cmp.Or(rl.Version, s.Version) // the latest line's version wins
 		s.GitBranch = cmp.Or(s.GitBranch, rl.GitBranch)
 		s.Entrypoint = cmp.Or(s.Entrypoint, rl.Entrypoint)
 	}
@@ -817,7 +817,7 @@ func (st *state) finish() {
 	}
 	sort.Slice(d.Memories, func(i, j int) bool { return d.Memories[i].First.Before(d.Memories[j].First) })
 
-	s.ActiveSeconds = activeSeconds(d.Events, 0)
+	s.ActiveSeconds = activeSeconds(d.Events, keepAllGaps)
 	d.Insights = st.insights()
 	d.normalize()
 }
@@ -830,8 +830,11 @@ func (d *Detail) normalize() {
 	s.Models, s.Skills, s.Tags = nonNil(s.Models), nonNil(s.Skills), nonNil(s.Tags)
 }
 
+// keepAllGaps, as activeSeconds' dropFrom, counts every gap (capped) instead of dropping long ones.
+const keepAllGaps time.Duration = 0
+
 // activeSeconds sums the gaps between timed events, each capped at activeGapCap. Gaps of
-// dropFrom or more are left out entirely unless dropFrom is 0.
+// dropFrom or more are left out entirely unless dropFrom is keepAllGaps.
 func activeSeconds(events []Event, dropFrom time.Duration) int64 {
 	var total time.Duration
 	var prev time.Time
@@ -839,7 +842,7 @@ func activeSeconds(events []Event, dropFrom time.Duration) int64 {
 		if e.Time.IsZero() {
 			continue
 		}
-		if gap := e.Time.Sub(prev); !prev.IsZero() && gap > 0 && (dropFrom == 0 || gap < dropFrom) {
+		if gap := e.Time.Sub(prev); !prev.IsZero() && gap > 0 && (dropFrom == keepAllGaps || gap < dropFrom) {
 			total += min(gap, activeGapCap)
 		}
 		prev = e.Time

@@ -131,7 +131,7 @@ func (x *extractor) tarStream(r io.Reader) error {
 			return fmt.Errorf("read tar: %w", err)
 		}
 		switch h.Typeflag {
-		case tar.TypeDir, tar.TypeXGlobalHeader:
+		case tar.TypeDir, tar.TypeXGlobalHeader: // implied by file paths; neither counts as skipped
 		case tar.TypeReg, tar.TypeRegA:
 			if !keep(h.Name) {
 				x.res.Skipped++

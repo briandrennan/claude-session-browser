@@ -488,7 +488,7 @@ func (r *Redactor) userText(s, kind, uuid string, first bool, c *change) string 
 	switch {
 	case strings.Contains(t, "<command-name>") || strings.HasPrefix(t, "<bash-input>"):
 		if sp.Prompts {
-			return placeholder(s) // keeps the command name, drops its arguments
+			return placeholder(s) // the slash command or shell input as typed
 		}
 		return r.promptRules(s)
 	case reOutputTag.MatchString(t) && strings.HasPrefix(t, "<"):

@@ -1,2 +1,2 @@
-minimumReleaseAgeExclude:
-  - react-router@8.5.1
+# Don't resolve npm versions published less than 3 days ago (minutes).
+minimumReleaseAge: 4320

@@ -1,19 +1,21 @@
 package sessions
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/bdrennan/claude-session-browser/internal/jsonl"
 	"github.com/bdrennan/claude-session-browser/internal/pricing"
 )
 
@@ -35,7 +37,6 @@ type rawLine struct {
 	UUID              string          `json:"uuid"`
 	Timestamp         time.Time       `json:"timestamp"`
 	SessionID         string          `json:"sessionId"`
-	AgentID           string          `json:"agentId"`
 	IsSidechain       bool            `json:"isSidechain"`
 	IsMeta            bool            `json:"isMeta"`
 	IsCompactSummary  bool            `json:"isCompactSummary"`
@@ -114,7 +115,6 @@ type agentMeta struct {
 	AgentType    string `json:"agentType"`
 	Description  string `json:"description"`
 	ToolUseID    string `json:"toolUseId"`
-	Model        string `json:"model"`
 	RequestShape string `json:"requestShape"`
 }
 
@@ -199,27 +199,13 @@ func (st *state) agent(id string) *AgentInfo {
 }
 
 func (st *state) readFile(path, agentID string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	r := bufio.NewReaderSize(f, 1<<20)
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
-			var rl rawLine
-			if json.Unmarshal(line, &rl) == nil {
-				st.line(&rl, agentID)
-			}
+	return jsonl.File(path, func(line []byte) error {
+		var rl rawLine
+		if len(bytes.TrimSpace(line)) > 0 && json.Unmarshal(line, &rl) == nil {
+			st.line(&rl, agentID)
 		}
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
+		return nil
+	})
 }
 
 func (st *state) line(rl *rawLine, agentID string) {
@@ -230,36 +216,19 @@ func (st *state) line(rl *rawLine, agentID string) {
 	} else if rl.IsSidechain {
 		actor = "sidechain"
 	}
-	if agentID == "" && !rl.Timestamp.IsZero() {
-		if s.Start.IsZero() || rl.Timestamp.Before(s.Start) {
-			s.Start = rl.Timestamp
+	if agentID != "" {
+		if !rl.Timestamp.IsZero() {
+			a := st.agent(agentID)
+			widen(&a.Start, &a.End, rl.Timestamp)
 		}
-		if rl.Timestamp.After(s.End) {
-			s.End = rl.Timestamp
+	} else {
+		if !rl.Timestamp.IsZero() {
+			widen(&s.Start, &s.End, rl.Timestamp)
 		}
-	}
-	if agentID != "" && !rl.Timestamp.IsZero() {
-		a := st.agent(agentID)
-		if a.Start.IsZero() || rl.Timestamp.Before(a.Start) {
-			a.Start = rl.Timestamp
-		}
-		if rl.Timestamp.After(a.End) {
-			a.End = rl.Timestamp
-		}
-	}
-	if agentID == "" {
-		if s.Cwd == "" && rl.Cwd != "" {
-			s.Cwd = rl.Cwd
-		}
-		if rl.Version != "" {
-			s.Version = rl.Version
-		}
-		if s.GitBranch == "" && rl.GitBranch != "" {
-			s.GitBranch = rl.GitBranch
-		}
-		if s.Entrypoint == "" && rl.Entrypoint != "" {
-			s.Entrypoint = rl.Entrypoint
-		}
+		s.Cwd = cmp.Or(s.Cwd, rl.Cwd)
+		s.Version = cmp.Or(rl.Version, s.Version) // the latest line's version wins
+		s.GitBranch = cmp.Or(s.GitBranch, rl.GitBranch)
+		s.Entrypoint = cmp.Or(s.Entrypoint, rl.Entrypoint)
 	}
 
 	switch rl.Type {
@@ -406,16 +375,16 @@ func (st *state) toolResult(rl *rawLine, b block) {
 	}
 	ev := &st.d.Events[idx]
 	ev.Result = res
+	failed := res.IsError && res.Kind != "rejected"
 	if ts := st.tools[ev.Tool]; ts != nil {
 		ts.ResultTokens += int64(len(text) / 4)
-		if res.IsError && res.Kind != "rejected" {
+		if failed {
 			ts.Errors++
-		}
-		if res.Kind == "rejected" {
+		} else if res.Kind == "rejected" {
 			ts.Rejected++
 		}
 	}
-	if res.IsError && res.Kind != "rejected" {
+	if failed {
 		if a, ok := st.agents[ev.Actor]; ok {
 			a.ToolErrors++
 		} else {
@@ -485,19 +454,21 @@ func (st *state) assistant(rl *rawLine, actor string) {
 		case "thinking", "redacted_thinking":
 			e.Kind, e.Text = "thinking", b.Thinking
 		case "tool_use", "server_tool_use":
+			var in map[string]any
+			_ = json.Unmarshal(b.Input, &in)
 			e.Kind, e.Tool, e.ToolID = "tool_use", b.Name, b.ID
-			e.Summary = toolSummary(b.Name, b.Input)
+			e.Summary = toolSummary(b.Name, in)
 			if len(b.Input) <= maxInput {
 				e.Input = b.Input
 			} else {
 				e.InputTruncated = true
 				e.Input, _ = json.Marshal(map[string]string{"_truncated": clip(string(b.Input), maxInput)})
 			}
-			e.Paths = inputPaths(b.Input)
+			e.Paths = inputPaths(in)
 			if b.Name == "Bash" {
-				e.CmdPaths = bashPaths(b.Input)
+				e.CmdPaths = CmdPaths(str(in, "command"))
 			}
-			st.toolUse(rl, actor, b)
+			st.toolUse(rl, actor, b, in)
 			st.toolEvents[b.ID] = st.emit(e)
 			continue
 		default:
@@ -507,13 +478,13 @@ func (st *state) assistant(rl *rawLine, actor string) {
 	}
 }
 
-func (st *state) toolUse(rl *rawLine, actor string, b block) {
+func (st *state) toolUse(rl *rawLine, actor string, b block, in map[string]any) {
 	ts := st.tools[b.Name]
 	if ts == nil {
 		group := "builtin"
-		if strings.HasPrefix(b.Name, "mcp__") {
-			parts := strings.SplitN(strings.TrimPrefix(b.Name, "mcp__"), "__", 2)
-			group = "mcp:" + parts[0]
+		if rest, ok := strings.CutPrefix(b.Name, "mcp__"); ok {
+			server, _, _ := strings.Cut(rest, "__")
+			group = "mcp:" + server
 		}
 		ts = &ToolStat{Name: b.Name, Group: group, ByActor: map[string]int{}}
 		st.tools[b.Name] = ts
@@ -529,20 +500,17 @@ func (st *state) toolUse(rl *rawLine, actor string, b block) {
 	sig := actor + "\x00" + b.Name + "\x00" + string(b.Input)
 	st.callSigs[sig] = append(st.callSigs[sig], rl.UUID)
 
-	var in map[string]any
-	_ = json.Unmarshal(b.Input, &in)
-	str := func(k string) string { v, _ := in[k].(string); return v }
 	switch b.Name {
 	case "Skill":
-		st.recordSkill(str("skill"), "skill", str("args"), actor, rl)
+		st.recordSkill(str(in, "skill"), "skill", str(in, "args"), actor, rl)
 	case "Read", "Write", "Edit", "MultiEdit", "NotebookEdit":
-		if fp := str("file_path"); isMemoryPath(fp) {
+		if fp := str(in, "file_path"); isMemoryPath(fp) {
 			op := map[string]string{"Read": "read", "Write": "write"}[b.Name]
 			if op == "" {
 				op = "edit"
 			}
 			mu := st.access(fp, MemoryAccess{Time: rl.Timestamp, Op: op, Actor: actor, UUID: rl.UUID, ToolID: b.ID})
-			if c := str("content"); c != "" {
+			if c := str(in, "content"); c != "" {
 				mu.TokensEst = int64(len(c) / 4)
 			}
 		}
@@ -706,7 +674,7 @@ func (st *state) attachment(rl *rawLine, actor string) {
 			}
 		}
 	} else if strings.Contains(typ, "memory") || strings.Contains(typ, "claude_md") || strings.Contains(typ, "nested") {
-		walkStrings(a, func(k, v string) {
+		walkStrings(a, func(v string) {
 			if isMemoryPath(v) {
 				st.access(v, MemoryAccess{Time: rl.Timestamp, Op: "loaded", Actor: "system", UUID: rl.UUID})
 			}
@@ -740,10 +708,7 @@ func (st *state) finish() {
 	case st.summary != "":
 		s.Title = st.summary
 	default:
-		s.Title = clip(strings.SplitN(s.FirstPrompt, "\n", 2)[0], 80)
-	}
-	if s.Title == "" {
-		s.Title = "(untitled)"
+		s.Title = titleFrom(s.FirstPrompt)
 	}
 	s.Project = projectName(s.Cwd)
 	s.UnpricedModel = st.unpriced
@@ -757,7 +722,6 @@ func (st *state) finish() {
 	}
 
 	d.Main = AgentInfo{ID: "main", Type: "main thread", Description: s.Title, Start: s.Start, End: s.End}
-	// Usage totals per session, per model, per agent.
 	models := map[string]*ModelUsage{}
 	for _, pt := range st.points {
 		s.Usage.Add(pt.Usage)
@@ -775,15 +739,12 @@ func (st *state) finish() {
 		}
 		a.Usage.Add(pt.Usage)
 		a.CostUSD += pt.CostUSD
-		if !contains(a.Models, pt.Model) {
+		if !slices.Contains(a.Models, pt.Model) {
 			a.Models = append(a.Models, pt.Model)
 		}
 	}
 	for _, mu := range models {
-		for r := range st.rates[mu.Model] {
-			mu.Rates = append(mu.Rates, r)
-		}
-		sort.Strings(mu.Rates)
+		mu.Rates = slices.Sorted(maps.Keys(st.rates[mu.Model]))
 		if mu.Rates == nil {
 			mu.Rates = []string{"unpriced"}
 		}
@@ -856,38 +817,33 @@ func (st *state) finish() {
 	}
 	sort.Slice(d.Memories, func(i, j int) bool { return d.Memories[i].First.Before(d.Memories[j].First) })
 
-	s.ActiveSeconds = activeSeconds(d.Events)
+	s.ActiveSeconds = activeSeconds(d.Events, keepAllGaps)
 	d.Insights = st.insights()
-	// Empty lists serialize as [] rather than null for the frontend.
-	d.Agents = nonNil(d.Agents)
-	d.Tools = nonNil(d.Tools)
-	d.Skills = nonNil(d.Skills)
-	d.Memories = nonNil(d.Memories)
-	d.Insights = nonNil(d.Insights)
-	d.Models = nonNil(d.Models)
-	d.Events = nonNil(d.Events)
-	for _, sl := range []*[]string{&s.Models, &s.Skills, &s.Tags} {
-		if *sl == nil {
-			*sl = []string{}
-		}
-	}
+	d.normalize()
 }
 
-func activeSeconds(events []Event) int64 {
+// normalize makes empty lists serialize as [] rather than null for the frontend.
+func (d *Detail) normalize() {
+	d.Agents, d.Tools, d.Skills = nonNil(d.Agents), nonNil(d.Tools), nonNil(d.Skills)
+	d.Memories, d.Insights, d.Models, d.Events = nonNil(d.Memories), nonNil(d.Insights), nonNil(d.Models), nonNil(d.Events)
+	s := &d.Summary
+	s.Models, s.Skills, s.Tags = nonNil(s.Models), nonNil(s.Skills), nonNil(s.Tags)
+}
+
+// keepAllGaps, as activeSeconds' dropFrom, counts every gap (capped) instead of dropping long ones.
+const keepAllGaps time.Duration = 0
+
+// activeSeconds sums the gaps between timed events, each capped at activeGapCap. Gaps of
+// dropFrom or more are left out entirely unless dropFrom is keepAllGaps.
+func activeSeconds(events []Event, dropFrom time.Duration) int64 {
 	var total time.Duration
 	var prev time.Time
 	for _, e := range events {
 		if e.Time.IsZero() {
 			continue
 		}
-		if !prev.IsZero() {
-			gap := e.Time.Sub(prev)
-			if gap > activeGapCap {
-				gap = activeGapCap
-			}
-			if gap > 0 {
-				total += gap
-			}
+		if gap := e.Time.Sub(prev); !prev.IsZero() && gap > 0 && (dropFrom == keepAllGaps || gap < dropFrom) {
+			total += min(gap, activeGapCap)
 		}
 		prev = e.Time
 	}
@@ -906,25 +862,25 @@ func (st *state) insights() []Insight {
 		}
 		return ids
 	}
-	if ids := collect(func(e Event) bool { return e.Result != nil && e.Result.IsError && e.Result.Kind != "rejected" }); len(ids) > 0 {
-		sev := "warn"
-		if s.ToolCalls > 0 && float64(len(ids))/float64(s.ToolCalls) > 0.15 {
-			sev = "bad"
+	// add appends an insight listing ids, if there are any.
+	add := func(kind, sev, title string, ids []string, detail string) {
+		if len(ids) > 0 {
+			out = append(out, Insight{Kind: kind, Severity: sev, Title: title, Count: len(ids), Events: ids, Detail: detail})
 		}
-		out = append(out, Insight{Kind: "tool_errors", Severity: sev, Title: "Failed tool calls", Count: len(ids), Events: ids,
-			Detail: "Tool calls that returned errors. Recurring errors from the same tool often point to missing setup, wrong paths or flaky commands worth fixing in CLAUDE.md."})
 	}
-	if ids := collect(func(e Event) bool { return e.Result != nil && e.Result.Kind == "rejected" }); len(ids) > 0 {
-		out = append(out, Insight{Kind: "rejections", Severity: "warn", Title: "Rejected tool calls", Count: len(ids), Events: ids,
-			Detail: "Calls the user declined. Frequent rejections suggest Claude is heading the wrong way, or that permissions could be pre-approved."})
+	ids := collect(func(e Event) bool { return e.Result != nil && e.Result.IsError && e.Result.Kind != "rejected" })
+	sev := "warn"
+	if s.ToolCalls > 0 && float64(len(ids))/float64(s.ToolCalls) > 0.15 {
+		sev = "bad"
 	}
-	if ids := collect(func(e Event) bool { return e.Kind == "interrupt" }); len(ids) > 0 {
-		out = append(out, Insight{Kind: "interrupts", Severity: "warn", Title: "User interruptions", Count: len(ids), Events: ids,
-			Detail: "Turns the user stopped mid-flight. Each one usually marks wasted work; clearer up-front instructions or plan mode can help."})
-	}
-	if ids := collect(func(e Event) bool { return e.Kind == "system" && e.Tool == "api_error" }); len(ids) > 0 {
-		out = append(out, Insight{Kind: "api_errors", Severity: "warn", Title: "API errors", Count: len(ids), Events: ids, Detail: "Requests that failed (rate limits, overload, context length)."})
-	}
+	add("tool_errors", sev, "Failed tool calls", ids,
+		"Tool calls that returned errors. Recurring errors from the same tool often point to missing setup, wrong paths or flaky commands worth fixing in CLAUDE.md.")
+	add("rejections", "warn", "Rejected tool calls", collect(func(e Event) bool { return e.Result != nil && e.Result.Kind == "rejected" }),
+		"Calls the user declined. Frequent rejections suggest Claude is heading the wrong way, or that permissions could be pre-approved.")
+	add("interrupts", "warn", "User interruptions", collect(func(e Event) bool { return e.Kind == "interrupt" }),
+		"Turns the user stopped mid-flight. Each one usually marks wasted work; clearer up-front instructions or plan mode can help.")
+	add("api_errors", "warn", "API errors", collect(func(e Event) bool { return e.Kind == "system" && e.Tool == "api_error" }),
+		"Requests that failed (rate limits, overload, context length).")
 	if s.Compactions > 0 {
 		out = append(out, Insight{Kind: "compactions", Severity: "info", Title: "Context compactions", Count: s.Compactions,
 			Events: collect(func(e Event) bool { return e.Kind == "compact" || e.Tool == "compact_boundary" }),
@@ -942,10 +898,8 @@ func (st *state) insights() []Insight {
 		out = append(out, Insight{Kind: "repeats", Severity: "warn", Title: "Identical tool calls repeated 3+ times", Count: n, Events: repeated,
 			Detail: "The same tool was called with the same input over and over, typically a retry loop or re-reading the same file."})
 	}
-	if ids := collect(func(e Event) bool { return e.Result != nil && e.Result.Chars > bigResult }); len(ids) > 0 {
-		out = append(out, Insight{Kind: "big_results", Severity: "info", Title: "Very large tool results", Count: len(ids), Events: ids,
-			Detail: "Tool outputs over ~6k tokens. They bloat context and are paid for again on every later turn via cache reads; narrower commands or subagents help."})
-	}
+	add("big_results", "info", "Very large tool results", collect(func(e Event) bool { return e.Result != nil && e.Result.Chars > bigResult }),
+		"Tool outputs over ~6k tokens. They bloat context and are paid for again on every later turn via cache reads; narrower commands or subagents help.")
 	var gaps []string
 	var prev time.Time
 	for _, e := range d.Events {
@@ -956,10 +910,8 @@ func (st *state) insights() []Insight {
 			prev = e.Time
 		}
 	}
-	if len(gaps) > 0 {
-		out = append(out, Insight{Kind: "idle", Severity: "info", Title: "Idle gaps over 15 minutes", Count: len(gaps), Events: gaps,
-			Detail: "Long pauses in the main thread. A cold cache after a 5-minute (or 1-hour) gap means the next turn re-writes the whole context."})
-	}
+	add("idle", "info", "Idle gaps over 15 minutes", gaps,
+		"Long pauses in the main thread. A cold cache after a 5-minute (or 1-hour) gap means the next turn re-writes the whole context.")
 	if p := s.Usage.PromptTokens(); p > 50_000 {
 		hit := float64(s.Usage.CacheRead) / float64(p)
 		if hit < 0.7 {
@@ -969,8 +921,6 @@ func (st *state) insights() []Insight {
 	}
 	return out
 }
-
-// --- helpers ---
 
 func contentText(m *rawMessage) string {
 	if m == nil {
@@ -1012,11 +962,7 @@ func blockContentText(raw json.RawMessage) string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-func toolSummary(name string, input json.RawMessage) string {
-	var in map[string]any
-	if json.Unmarshal(input, &in) != nil {
-		return ""
-	}
+func toolSummary(name string, in map[string]any) string {
 	for _, k := range []string{"command", "file_path", "notebook_path", "pattern", "query", "url", "description", "skill", "prompt", "path"} {
 		if v, ok := in[k].(string); ok && v != "" {
 			if name == "Grep" || name == "Glob" {
@@ -1024,12 +970,12 @@ func toolSummary(name string, input json.RawMessage) string {
 					v += " in " + p
 				}
 			}
-			return clip(strings.SplitN(v, "\n", 2)[0], 200)
+			return firstLine(v, 200)
 		}
 	}
 	for _, v := range in {
 		if s, ok := v.(string); ok {
-			return clip(strings.SplitN(s, "\n", 2)[0], 200)
+			return firstLine(s, 200)
 		}
 	}
 	return ""
@@ -1061,12 +1007,12 @@ func memoryKind(p string) string {
 	return "other"
 }
 
-func walkStrings(v any, fn func(k, v string)) {
+func walkStrings(v any, fn func(s string)) {
 	switch t := v.(type) {
 	case map[string]any:
-		for k, x := range t {
+		for _, x := range t {
 			if s, ok := x.(string); ok {
-				fn(k, s)
+				fn(s)
 				// Some attachment fields hold JSON-encoded strings.
 				if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
 					var inner any
@@ -1081,7 +1027,7 @@ func walkStrings(v any, fn func(k, v string)) {
 	case []any:
 		for _, x := range t {
 			if s, ok := x.(string); ok {
-				fn("", s)
+				fn(s)
 			} else {
 				walkStrings(x, fn)
 			}
@@ -1118,13 +1064,31 @@ func clip(s string, n int) string {
 	return s[:n] + "…"
 }
 
-func contains(xs []string, x string) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
-		}
+// firstLine is the first line of s, clipped to n bytes.
+func firstLine(s string, n int) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return clip(line, n)
+}
+
+// titleFrom is the title of a session that has none of its own.
+func titleFrom(firstPrompt string) string {
+	return cmp.Or(firstLine(firstPrompt, 80), "(untitled)")
+}
+
+// str is in[k] if it is a string.
+func str(in map[string]any, k string) string {
+	v, _ := in[k].(string)
+	return v
+}
+
+// widen extends [*start, *end] to include t.
+func widen(start, end *time.Time, t time.Time) {
+	if start.IsZero() || t.Before(*start) {
+		*start = t
 	}
-	return false
+	if t.After(*end) {
+		*end = t
+	}
 }
 
 func nonNil[T any](xs []T) []T {

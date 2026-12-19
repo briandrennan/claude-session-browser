@@ -20,11 +20,23 @@ import type { ExportPageState } from '@/lib/export'
 import { SuggestionReview } from '@/components/suggestion'
 import { TagEditor } from '@/components/tag-editor'
 import type { Summary } from '@/lib/api'
+import { toggled } from '@/lib/utils'
 import { dateTime, duration, modelLabel, sessionHref, usd } from '@/lib/format'
 
 type SortKey = 'start' | 'title' | 'project' | 'activeSeconds' | 'userPrompts' | 'toolCalls' | 'cost' | 'friction'
 
 const friction = (s: Summary) => s.toolErrors + s.rejections + s.interrupts
+
+// The filter menu's dimensions, in menu order, and each session's values for them.
+const FIELDS = {
+  project: (s: Summary) => [s.project],
+  model: (s: Summary) => s.models,
+  tag: (s: Summary) => s.tags,
+  source: (s: Summary) => [s.source],
+}
+type Field = keyof typeof FIELDS
+const KEYS = Object.keys(FIELDS) as Field[]
+const noFilters = () => Object.fromEntries(KEYS.map((k) => [k, new Set<string>()])) as Record<Field, Set<string>>
 
 type Props = {
   sessions: Summary[]
@@ -38,35 +50,23 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
   const navigate = useNavigate()
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'start', desc: true })
-  const [filters, setFilters] = useState<{ project: Set<string>; model: Set<string>; tag: Set<string>; source: Set<string> }>({
-    project: new Set(),
-    model: new Set(),
-    tag: new Set(),
-    source: new Set(),
-  })
+  const [filters, setFilters] = useState(noFilters)
   const [limit, setLimit] = useState(50)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [exporting, setExporting] = useState(false)
 
-  const options = useMemo(
-    () => ({
-      project: [...new Set(sessions.map((s) => s.project))].sort(),
-      model: [...new Set(sessions.flatMap((s) => s.models))].sort(),
-      tag: [...new Set([...vocabulary, ...sessions.flatMap((s) => s.tags)])].sort(),
-      source: [...new Set(sessions.map((s) => s.source))].sort(),
-    }),
-    [sessions, vocabulary],
-  )
+  // Tag options also offer vocabulary that no session uses yet.
+  const options = useMemo(() => {
+    const values = (k: Field) => [...(k === 'tag' ? vocabulary : []), ...sessions.flatMap(FIELDS[k])]
+    return Object.fromEntries(KEYS.map((k) => [k, [...new Set(values(k))].sort()])) as Record<Field, string[]>
+  }, [sessions, vocabulary])
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
     const out = sessions.filter(
       (s) =>
         (!needle || `${s.title} ${s.firstPrompt} ${s.project} ${s.id}`.toLowerCase().includes(needle)) &&
-        (!filters.project.size || filters.project.has(s.project)) &&
-        (!filters.source.size || filters.source.has(s.source)) &&
-        (!filters.model.size || s.models.some((m) => filters.model.has(m))) &&
-        (!filters.tag.size || s.tags.some((t) => filters.tag.has(t))),
+        KEYS.every((k) => !filters[k].size || FIELDS[k](s).some((v) => filters[k].has(v))),
     )
     const val = (s: Summary): number | string =>
       sort.key === 'friction' ? friction(s) : sort.key === 'start' ? s.start : (s[sort.key] as number | string)
@@ -79,25 +79,14 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
     return out
   }, [sessions, q, filters, sort])
 
-  const toggleFilter = (k: keyof typeof filters, v: string) =>
-    setFilters((f) => {
-      const next = new Set(f[k])
-      next.has(v) ? next.delete(v) : next.add(v)
-      return { ...f, [k]: next }
-    })
+  const toggleFilter = (k: Field, v: string) => setFilters((f) => ({ ...f, [k]: toggled(f[k], v) }))
   const activeFilters = Object.values(filters).reduce((a, s) => a + s.size, 0)
 
   // Export acts on the ticked rows, or on every row the filters show.
   const picked = sessions.filter((s) => selected.has(s.id))
   const target = picked.length ? picked : rows
   const allTicked = rows.length > 0 && rows.every((s) => selected.has(s.id))
-  const tick = (id: string) =>
-    setSelected((cur) => {
-      const next = new Set(cur)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  const tick = (id: string) => setSelected((cur) => toggled(cur, id))
 
   const Head = ({ k, children, className }: { k: SortKey; children: React.ReactNode; className?: string }) => (
     <TableHead className={className}>
@@ -125,7 +114,7 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="max-h-96 w-64 overflow-y-auto">
-            {(['project', 'model', 'tag', 'source'] as const).map((k, i) =>
+            {KEYS.map((k, i) =>
               options[k].length > (k === 'source' ? 1 : 0) ? (
                 <div key={k}>
                   {i > 0 && <DropdownMenuSeparator />}
@@ -146,11 +135,7 @@ export function SessionTable({ sessions, vocabulary, labels, onUpdate, onVocabul
           </DropdownMenuContent>
         </DropdownMenu>
         {activeFilters > 0 && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setFilters({ project: new Set(), model: new Set(), tag: new Set(), source: new Set() })}
-          >
+          <Button variant="ghost" size="sm" onClick={() => setFilters(noFilters())}>
             Clear
           </Button>
         )}

@@ -108,11 +108,7 @@ func (x *extractor) zipEntry(zf *zip.File) error {
 	if zf.FileInfo().IsDir() {
 		return nil
 	}
-	if !zf.Mode().IsRegular() { // symlinks and the like
-		x.res.Skipped++
-		return nil
-	}
-	if !keep(zf.Name) {
+	if !zf.Mode().IsRegular() || !keep(zf.Name) { // symlinks and the like, or not read by the browser
 		x.res.Skipped++
 		return nil
 	}
@@ -135,19 +131,15 @@ func (x *extractor) tarStream(r io.Reader) error {
 			return fmt.Errorf("read tar: %w", err)
 		}
 		switch h.Typeflag {
-		case tar.TypeDir, tar.TypeXGlobalHeader:
-			continue
+		case tar.TypeDir, tar.TypeXGlobalHeader: // implied by file paths; neither counts as skipped
 		case tar.TypeReg, tar.TypeRegA:
+			if !keep(h.Name) {
+				x.res.Skipped++
+			} else if err := x.write(h.Name, tr, h.Size); err != nil {
+				return err
+			}
 		default: // links, devices, fifos
 			x.res.Skipped++
-			continue
-		}
-		if !keep(h.Name) {
-			x.res.Skipped++
-			continue
-		}
-		if err := x.write(h.Name, tr, h.Size); err != nil {
-			return err
 		}
 	}
 }

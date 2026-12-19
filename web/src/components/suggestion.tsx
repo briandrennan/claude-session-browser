@@ -13,7 +13,6 @@ type ReviewProps = {
   compact?: boolean
 }
 
-// Pending model suggestion with accept / dismiss.
 export function SuggestionReview({ sessionId, suggestion, onResolved, compact }: ReviewProps) {
   if (!suggestion || suggestion.status !== 'pending') return null
   const resolve = async (action: 'accept' | 'dismiss') => {
@@ -78,7 +77,7 @@ export function SuggestionReview({ sessionId, suggestion, onResolved, compact }:
 }
 
 // Polls classifier status while work is queued or running.
-export function useClassifier(initial?: ClassifierStatus, onIdle?: () => void) {
+function useClassifier(initial?: ClassifierStatus, onIdle?: () => void) {
   const [status, setStatus] = useState(initial)
   const busy = !!status && status.queued + status.running > 0
   const idleRef = useRef(onIdle)

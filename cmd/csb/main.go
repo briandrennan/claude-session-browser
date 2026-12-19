@@ -250,13 +250,12 @@ func runClassify(ctx context.Context, cfg *config.Config, ix *sessions.Index, es
 	_ = fs.Parse(args)
 
 	ids := []string(only)
-	for _, s := range ix.Summaries(time.Now().Add(-*since), time.Time{}) {
-		if len(only) > 0 {
-			break
-		}
-		info := es.Session(s.ID)
-		if s.UserPrompts > 0 && !s.Archived && len(info.Tags) == 0 && (info.Suggestion == nil || *redo || info.Suggestion.Status == "error") {
-			ids = append(ids, s.ID)
+	if len(only) == 0 {
+		for _, s := range ix.Summaries(time.Now().Add(-*since), time.Time{}) {
+			info := es.Session(s.ID)
+			if s.UserPrompts > 0 && !s.Archived && len(info.Tags) == 0 && (info.Suggestion == nil || *redo || info.Suggestion.Status == "error") {
+				ids = append(ids, s.ID)
+			}
 		}
 	}
 	if *dry {

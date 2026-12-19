@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,14 +149,13 @@ func zipOf(t *testing.T, entries map[string]string) []byte {
 
 func tarOf(t *testing.T, gz bool, hs ...tar.Header) []byte {
 	var buf bytes.Buffer
-	var tw *tar.Writer
+	var w io.Writer = &buf
 	var zw *gzip.Writer
 	if gz {
 		zw = gzip.NewWriter(&buf)
-		tw = tar.NewWriter(zw)
-	} else {
-		tw = tar.NewWriter(&buf)
+		w = zw
 	}
+	tw := tar.NewWriter(w)
 	for _, h := range hs {
 		body := strings.Repeat("x", int(h.Size))
 		h.ModTime = time.Now()

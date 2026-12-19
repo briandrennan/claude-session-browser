@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { hasInput, statusBg, useFullCall, type CallStatus, type FullCall } from '@/lib/tool-call'
 import type { SessionEvent, ToolResult } from '@/lib/api'
@@ -52,6 +53,11 @@ export function Collapsible({
 
 export function StatusDot({ status }: { status: CallStatus }) {
   return <span className={cn('inline-block size-2 shrink-0 rounded-full', statusBg[status])} title={status} aria-label={status} />
+}
+
+export function Chevron({ open, className }: { open: boolean; className?: string }) {
+  const C = open ? ChevronDown : ChevronRight
+  return <C className={cn('size-3.5 shrink-0 text-muted-foreground', className)} aria-hidden />
 }
 
 function LoadButton({ label, call }: { label: string; call: FullCall }) {
@@ -201,9 +207,7 @@ function InputView({ tool, input }: { tool?: string; input: unknown }) {
   return <Fields obj={input} />
 }
 
-type Parts = 'input' | 'result' | 'both'
-
-export function ToolCallDetail({ e, sessionId, parts = 'both', call }: { e: SessionEvent; sessionId: string; parts?: Parts; call?: FullCall }) {
+export function ToolCallDetail({ e, sessionId, parts = 'both', call }: { e: SessionEvent; sessionId: string; parts?: 'input' | 'result' | 'both'; call?: FullCall }) {
   const own = useFullCall(sessionId, e.toolId)
   const c = call ?? own
   const input = c.data ? c.data.input : e.input

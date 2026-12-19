@@ -1,25 +1,27 @@
 package sessions
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bdrennan/claude-session-browser/internal/jsonl"
 )
 
 const (
@@ -66,13 +68,11 @@ type SearchResult struct {
 	Truncated  bool         `json:"truncated"`
 }
 
-// callText is the searchable text of one tool call.
 type callText struct {
 	id      string
 	in, out string
 }
 
-// lineMatch is one matching line of a searched text.
 type lineMatch struct {
 	line   int
 	text   string // without the line terminator
@@ -141,18 +141,11 @@ func (ix *Index) Search(ctx context.Context, sessionID string, q SearchQuery) (*
 	default:
 		return nil, badQuery("unknown engine %q", q.Engine)
 	}
-	switch q.Case {
-	case "":
-		q.Case = "smart"
-	case "smart", "insensitive", "sensitive":
-	default:
+	q.Case, q.Scope = cmp.Or(q.Case, "smart"), cmp.Or(q.Scope, "both")
+	if !slices.Contains([]string{"smart", "insensitive", "sensitive"}, q.Case) {
 		return nil, badQuery("unknown case mode %q", q.Case)
 	}
-	switch q.Scope {
-	case "":
-		q.Scope = "both"
-	case "both", "input", "output":
-	default:
+	if !slices.Contains([]string{"both", "input", "output"}, q.Scope) {
 		return nil, badQuery("unknown scope %q", q.Scope)
 	}
 
@@ -202,7 +195,6 @@ func (ix *Index) Search(ctx context.Context, sessionID string, q SearchQuery) (*
 	return res, nil
 }
 
-// lookup finds the index entry for a session id (also matching "<source>/<id>" keys).
 // collectCalls reads the main transcript and the subagent transcripts (same file set as
 // ToolCall) and returns every tool call, in file order, with its rendered input and result.
 func collectCalls(path string, extra []string) ([]callText, error) {
@@ -218,40 +210,30 @@ func collectCalls(path string, extra []string) ([]callText, error) {
 }
 
 func scanCalls(path string, calls *[]callText, byID map[string]int) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	r := bufio.NewReaderSize(f, 1<<20)
-	for {
-		line, err := r.ReadBytes('\n')
-		if bytes.Contains(line, []byte(`"tool_use"`)) || bytes.Contains(line, []byte(`"tool_result"`)) || bytes.Contains(line, []byte(`"server_tool_use"`)) {
-			var rl rawLine
-			var blocks []block
-			if json.Unmarshal(line, &rl) == nil && rl.Message != nil && json.Unmarshal(rl.Message.Content, &blocks) == nil {
-				for _, b := range blocks {
-					switch b.Type {
-					case "tool_use", "server_tool_use":
-						if _, dup := byID[b.ID]; !dup && b.ID != "" {
-							byID[b.ID] = len(*calls)
-							*calls = append(*calls, callText{id: b.ID, in: renderInput(b.Input)})
-						}
-					case "tool_result":
-						if i, ok := byID[b.ToolUseID]; ok && (*calls)[i].out == "" {
-							(*calls)[i].out = blockContentText(b.Content)
-						}
-					}
+	return jsonl.File(path, func(line []byte) error {
+		if !bytes.Contains(line, []byte(`"tool_use"`)) && !bytes.Contains(line, []byte(`"tool_result"`)) && !bytes.Contains(line, []byte(`"server_tool_use"`)) {
+			return nil
+		}
+		var rl rawLine
+		var blocks []block
+		if json.Unmarshal(line, &rl) != nil || rl.Message == nil || json.Unmarshal(rl.Message.Content, &blocks) != nil {
+			return nil
+		}
+		for _, b := range blocks {
+			switch b.Type {
+			case "tool_use", "server_tool_use":
+				if _, dup := byID[b.ID]; !dup && b.ID != "" {
+					byID[b.ID] = len(*calls)
+					*calls = append(*calls, callText{id: b.ID, in: renderInput(b.Input)})
+				}
+			case "tool_result":
+				if i, ok := byID[b.ToolUseID]; ok && (*calls)[i].out == "" {
+					(*calls)[i].out = blockContentText(b.Content)
 				}
 			}
 		}
-		if err != nil {
-			if err == io.EOF {
-				err = nil
-			}
-			return err
-		}
-	}
+		return nil
+	})
 }
 
 // renderInput renders a tool input object as "key: value" lines in transcript key order;
@@ -289,8 +271,6 @@ func renderInput(raw json.RawMessage) string {
 	}
 	return sb.String()
 }
-
-// --- Go engine ---
 
 func compileGo(q SearchQuery) (*regexp.Regexp, error) {
 	pat := q.Q
@@ -381,7 +361,7 @@ func classHasUpper(rs []rune) bool {
 			upper = true
 		}
 	}
-	if len(rs) == 8 && rs[0] == '0' && rs[1] == '9' && rs[2] == 'A' && rs[3] == 'Z' && rs[4] == '_' && rs[5] == '_' && rs[6] == 'a' && rs[7] == 'z' {
+	if slices.Equal(rs, []rune("09AZ__az")) {
 		return false // \w
 	}
 	return upper
@@ -426,8 +406,6 @@ func grepLines(ctx context.Context, re *regexp.Regexp, text string, fm *fieldMat
 		}
 	}
 }
-
-// --- ripgrep engine ---
 
 func searchRg(ctx context.Context, calls []callText, q SearchQuery) ([][2]fieldMatches, error) {
 	dir, err := os.MkdirTemp("", "csb-search-")
@@ -484,39 +462,16 @@ func searchRg(ctx context.Context, calls []callText, q SearchQuery) ([][2]fieldM
 		return nil, err
 	}
 
-	type rgText struct {
-		Text  string `json:"text"`
-		Bytes string `json:"bytes"`
-	}
 	// Stream the JSON lines so a broad pattern never buffers rg's whole output.
 	sawOutput := false
-	r := bufio.NewReaderSize(stdout, 1<<20)
-	for {
-		l, rerr := r.ReadBytes('\n')
-		if len(l) > 0 {
-			sawOutput = true
-			var ev struct {
-				Type string `json:"type"`
-				Data struct {
-					Path       rgText `json:"path"`
-					Lines      rgText `json:"lines"`
-					LineNumber int    `json:"line_number"`
-					Submatches []struct {
-						Start int `json:"start"`
-						End   int `json:"end"`
-					} `json:"submatches"`
-				} `json:"data"`
-			}
-			if json.Unmarshal(l, &ev) == nil && ev.Type == "match" {
-				rgAddMatch(out, calls, ev.Data.Path.Text, ev.Data.Lines.Text, ev.Data.Lines.Bytes, ev.Data.LineNumber, func(i int) [2]int {
-					return [2]int{ev.Data.Submatches[i].Start, ev.Data.Submatches[i].End}
-				}, len(ev.Data.Submatches))
-			}
+	_ = jsonl.Lines(stdout, func(l []byte) error {
+		sawOutput = true
+		var ev rgEvent
+		if json.Unmarshal(l, &ev) == nil && ev.Type == "match" {
+			rgAddMatch(out, calls, ev.Data)
 		}
-		if rerr != nil {
-			break
-		}
-	}
+		return nil
+	})
 	werr := cmd.Wait()
 	if rctx.Err() != nil {
 		if ctx.Err() != nil {
@@ -540,9 +495,29 @@ func searchRg(ctx context.Context, calls []callText, q SearchQuery) ([][2]fieldM
 	return out, nil
 }
 
-// rgAddMatch records one rg "match" event into out.
-func rgAddMatch(out [][2]fieldMatches, calls []callText, path, text, textBytes string, line int, submatch func(int) [2]int, nsub int) {
-	name := filepath.Base(path)
+// rgEvent is one line of rg --json output.
+type rgEvent struct {
+	Type string  `json:"type"`
+	Data rgMatch `json:"data"`
+}
+
+type rgMatch struct {
+	Path       rgText `json:"path"`
+	Lines      rgText `json:"lines"`
+	LineNumber int    `json:"line_number"`
+	Submatches []struct {
+		Start int `json:"start"`
+		End   int `json:"end"`
+	} `json:"submatches"`
+}
+
+type rgText struct {
+	Text  string `json:"text"`
+	Bytes string `json:"bytes"`
+}
+
+func rgAddMatch(out [][2]fieldMatches, calls []callText, m rgMatch) {
+	name := filepath.Base(m.Path.Text)
 	ext := filepath.Ext(name)
 	n, err := strconv.Atoi(strings.TrimSuffix(name, ext))
 	if err != nil || n < 0 || n >= len(calls) {
@@ -557,15 +532,15 @@ func rgAddMatch(out [][2]fieldMatches, calls []callText, path, text, textBytes s
 		fm.total++ // only the count matters past the hits we return
 		return
 	}
-	if text == "" && textBytes != "" {
-		b, _ := base64.StdEncoding.DecodeString(textBytes)
+	text := m.Lines.Text
+	if text == "" && m.Lines.Bytes != "" {
+		b, _ := base64.StdEncoding.DecodeString(m.Lines.Bytes)
 		text = string(b)
 	}
 	text = strings.TrimSuffix(strings.TrimSuffix(text, "\n"), "\r")
-	lm := lineMatch{line: line, text: text}
-	for i := 0; i < nsub; i++ {
-		r := submatch(i)
-		lm.ranges = append(lm.ranges, [2]int{min(r[0], len(text)), min(r[1], len(text))})
+	lm := lineMatch{line: m.LineNumber, text: text}
+	for _, sm := range m.Submatches {
+		lm.ranges = append(lm.ranges, [2]int{min(sm.Start, len(text)), min(sm.End, len(text))})
 	}
 	fm.add(lm)
 }

@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/bdrennan/claude-session-browser/internal/jsonl"
 )
 
 // Spec says what to redact. The zero value redacts nothing.
@@ -158,10 +160,9 @@ func New(spec Spec) (*Redactor, error) {
 	return r, nil
 }
 
-// Spec returns the spec as given to New.
+// Spec returns the spec in effect (Strict turns on the content categories).
 func (r *Redactor) Spec() Spec { return r.spec }
 
-// Active reports whether the redactor changes anything.
 func (r *Redactor) Active() bool { return r.spec.Active() }
 
 // Stats returns what has been changed so far.
@@ -221,28 +222,21 @@ func (r *Redactor) PathSegment(s string) string {
 // Stream copies a transcript (JSONL) from in to out, redacting each line. agent marks a
 // subagent transcript, whose "user" text is the brief Claude wrote, not a person's prompt.
 func (r *Redactor) Stream(in io.Reader, out io.Writer, agent bool) (int64, error) {
-	br := bufio.NewReaderSize(in, 1<<20)
 	bw := bufio.NewWriterSize(out, 1<<20)
 	var n int64
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			b := r.line(line, agent)
-			if b != nil {
-				k, werr := bw.Write(b)
-				n += int64(k)
-				if werr != nil {
-					return n, werr
-				}
-			}
+	err := jsonl.Lines(in, func(line []byte) error {
+		b := r.line(line, agent)
+		if b == nil {
+			return nil
 		}
-		if err == io.EOF {
-			return n, bw.Flush()
-		}
-		if err != nil {
-			return n, err
-		}
+		k, err := bw.Write(b)
+		n += int64(k)
+		return err
+	})
+	if err != nil {
+		return n, err
 	}
+	return n, bw.Flush()
 }
 
 // JSONFile redacts a JSON document (a subagent's .meta.json): the "all" rules and prompt
@@ -264,14 +258,7 @@ func (r *Redactor) JSONFile(in io.Reader, out io.Writer) error {
 	}
 	c := &change{}
 	if m, ok := v.(map[string]any); ok && r.spec.Strict {
-		// Same allowlist as transcripts: agent type and description only.
-		kept := map[string]any{}
-		for _, k := range []string{"agentType", "subagent_type", "description", "toolUseId", "parentToolUseId"} {
-			if x, ok := m[k]; ok {
-				kept[k] = x
-			}
-		}
-		v = kept
+		v = pick(m, strictMetaKeys)
 	}
 	v = r.walkAll(v, "", c)
 	return encode(out, v)
@@ -358,14 +345,10 @@ func (r *Redactor) categories(m map[string]any, agent bool, c *change) {
 		}
 	case "last-prompt":
 		if s, ok := m["lastPrompt"].(string); ok && s != "" {
-			switch {
-			case sp.Prompts:
+			if sp.Prompts {
 				set(m, "lastPrompt", placeholder(s))
-			default:
-				ns := r.editPrefix(s)
-				if ns = r.promptRules(ns); ns != s {
-					set(m, "lastPrompt", ns)
-				}
+			} else if ns := r.promptRules(r.editPrefix(s)); ns != s {
+				set(m, "lastPrompt", ns)
 			}
 		}
 	case "attachment":
@@ -497,49 +480,29 @@ func (r *Redactor) userText(s, kind, uuid string, first bool, c *change) string 
 	sp := r.spec
 	switch kind {
 	case "context":
-		if sp.Context {
-			return placeholder(s)
-		}
-		return s
+		return redactIf(sp.Context, s)
 	case "brief":
-		if sp.Responses {
-			return placeholder(s)
-		}
-		return s
+		return redactIf(sp.Responses, s)
 	}
 	t := strings.TrimSpace(s)
 	switch {
-	case strings.Contains(t, "<command-name>"):
+	case strings.Contains(t, "<command-name>") || strings.HasPrefix(t, "<bash-input>"):
 		if sp.Prompts {
-			return placeholder(s) // keeps the command name, drops its arguments
-		}
-		return r.promptRules(s)
-	case strings.HasPrefix(t, "<bash-input>"):
-		if sp.Prompts {
-			return placeholder(s)
+			return placeholder(s) // the slash command or shell input as typed
 		}
 		return r.promptRules(s)
 	case reOutputTag.MatchString(t) && strings.HasPrefix(t, "<"):
-		if sp.ToolOutput {
-			return placeholder(s)
-		}
-		return s
+		return redactIf(sp.ToolOutput, s)
 	case strings.HasPrefix(t, "[Request interrupted"):
 		return s
 	case strings.HasPrefix(t, "<task-notification>") || strings.HasPrefix(t, "<agent-message") || strings.HasPrefix(t, "Base directory for this skill:"):
-		if sp.Context {
-			return placeholder(s)
-		}
-		return s
+		return redactIf(sp.Context, s)
 	}
 	// A typed prompt, possibly carrying injected <system-reminder> blocks.
 	reminders := reReminder.FindAllString(s, -1)
 	clean := strings.TrimSpace(reReminder.ReplaceAllString(s, ""))
 	if clean == "" { // reminders only: injected context
-		if sp.Context {
-			return placeholder(s)
-		}
-		return s
+		return redactIf(sp.Context, s)
 	}
 	if sp.Context && len(reminders) > 0 {
 		for i, rm := range reminders {
@@ -602,7 +565,6 @@ func clipRunes(s string, n int) string {
 	return string(rs[:n])
 }
 
-// promptRules applies the prompt-scoped rules.
 func (r *Redactor) promptRules(s string) string {
 	for i, ru := range r.rules {
 		if ru.prompts {
@@ -733,6 +695,14 @@ func compactJSON(v any) string {
 	return string(b)
 }
 
+// redactIf is placeholder(s) if on, else s.
+func redactIf(on bool, s string) string {
+	if on {
+		return placeholder(s)
+	}
+	return s
+}
+
 func placeholder(s string) string {
 	// Keep slash commands and interruption markers: they carry no content but drive metrics.
 	t := strings.TrimSpace(s)
@@ -747,6 +717,3 @@ func placeholder(s string) string {
 	}
 	return fmt.Sprintf("[redacted %d chars]", len(s))
 }
-
-// Placeholder is the text redacted content is replaced with.
-func Placeholder(s string) string { return placeholder(s) }

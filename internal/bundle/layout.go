@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,7 +40,7 @@ func Layout(dir string) ([]Root, error) {
 			roots[strings.Join(parts[:n-3], "/")] = true
 			return nil
 		}
-		if under(parts, "subagents") || strings.HasPrefix(parts[len(parts)-1], "agent-") || parts[len(parts)-1] == "history.jsonl" {
+		if slices.Contains(parts[:len(parts)-1], "subagents") || strings.HasPrefix(parts[len(parts)-1], "agent-") || parts[len(parts)-1] == "history.jsonl" {
 			return nil // moved with their session, below
 		}
 		mains = append(mains, rel)
@@ -95,18 +96,10 @@ func Layout(dir string) ([]Root, error) {
 	return out, nil
 }
 
-func under(parts []string, dir string) bool {
-	for _, p := range parts[:len(parts)-1] {
-		if p == dir {
-			return true
-		}
-	}
-	return false
-}
-
+// inRoot reports whether a path lies under <root>/projects/ for one of roots.
 func inRoot(parts []string, roots map[string]bool) bool {
-	for i := range parts {
-		if roots[strings.Join(parts[:i], "/")] && i < len(parts) && parts[i] == "projects" {
+	for i, p := range parts {
+		if p == "projects" && roots[strings.Join(parts[:i], "/")] {
 			return true
 		}
 	}

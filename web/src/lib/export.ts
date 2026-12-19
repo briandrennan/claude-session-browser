@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { api, download, type ExportRequest, type ExportTicket, type RedactionSpec, type Summary } from '@/lib/api'
 
 export type Category = Exclude<keyof RedactionSpec, 'strict' | 'rules' | 'promptEdits'>
@@ -15,7 +16,6 @@ export const CATEGORIES: { key: Category; label: string; detail: string }[] = [
 
 export const CONTENT: Category[] = ['prompts', 'responses', 'thinking', 'toolInput', 'toolOutput', 'context']
 
-// summarize describes a spec in a few words, for lists of sessions.
 export function summarize(spec: RedactionSpec | undefined) {
   if (!spec) return 'Full transcript'
   const parts: string[] = []
@@ -42,7 +42,7 @@ export function cleanSpec(spec: RedactionSpec): RedactionSpec {
 }
 
 // runExport validates an export on the server, then starts the download.
-export async function runExport(req: ExportRequest): Promise<ExportTicket> {
+async function runExport(req: ExportRequest): Promise<ExportTicket> {
   const ticket = await api.createExport({
     ...req,
     redaction: cleanSpec(req.redaction),
@@ -52,10 +52,27 @@ export async function runExport(req: ExportRequest): Promise<ExportTicket> {
   return ticket
 }
 
-export function exportSummary(t: ExportTicket) {
+function exportSummary(t: ExportTicket) {
   const skipped = t.skipped.length ? ` ${t.skipped.length} skipped (${t.skipped.map((s) => s.reason.split(':')[0]).join(', ')}).` : ''
   return `Downloading ${t.filename}: ${t.sessions} session${t.sessions === 1 ? '' : 's'}.${skipped}`
 }
 
-// State handed to the per-session export page.
+// Runs an export and keeps its outcome as a one-line message.
+export function useExporter() {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string }>()
+  const run = async (req: ExportRequest) => {
+    setBusy(true)
+    setMsg(undefined)
+    try {
+      setMsg({ ok: true, text: exportSummary(await runExport(req)) })
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { busy, msg, run }
+}
+
 export type ExportPageState = { sessions: Summary[]; redaction?: RedactionSpec }

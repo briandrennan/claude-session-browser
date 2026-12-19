@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bdrennan/claude-session-browser/internal/bundle"
+	"github.com/bdrennan/claude-session-browser/internal/enrich"
 	"github.com/bdrennan/claude-session-browser/internal/redact"
 	"github.com/bdrennan/claude-session-browser/internal/sessions"
 	"github.com/bdrennan/claude-session-browser/internal/uploads"
@@ -32,10 +33,7 @@ type exportJob struct {
 type exportItem struct {
 	files *sessions.SessionFiles
 	spec  redact.Spec
-	info  struct {
-		tags []string
-		note string
-	}
+	info  enrich.SessionInfo
 }
 
 type exportRequest struct {
@@ -105,10 +103,7 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 			job.skipped = append(job.skipped, bundle.Skipped{ID: f.Summary.ID, Title: f.Summary.Title, Reason: "archived: Claude Code deleted its transcript"})
 			continue
 		}
-		it := exportItem{files: f, spec: spec}
-		in := s.info(f.Summary)
-		it.info.tags, it.info.note = in.Tags, in.Note
-		job.items = append(job.items, it)
+		job.items = append(job.items, exportItem{files: f, spec: spec, info: s.info(f.Summary)})
 	}
 	if len(job.items) == 0 {
 		httpError(w, errors.New("none of these sessions has a transcript to export"), http.StatusBadRequest)
@@ -160,7 +155,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		sum := it.files.Summary
 		items = append(items, bundle.Item{
 			ID: sum.ID, Source: sum.Source, Title: sum.Title, Project: sum.Project, Start: sum.Start, End: sum.End,
-			Tags: it.info.tags, Note: it.info.note,
+			Tags: it.info.Tags, Note: it.info.Note,
 			SourceDir: it.files.SourceDir, Main: it.files.Main, Agents: it.files.Agents, Redactor: rd,
 		})
 	}
@@ -175,16 +170,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) prompts(w http.ResponseWriter, r *http.Request) {
-	if !s.fresh(w) {
-		return
-	}
 	f, err := s.index.Files(r.PathValue("id"))
-	if errors.Is(err, os.ErrNotExist) {
-		httpError(w, err, http.StatusNotFound)
-		return
-	}
 	if err != nil {
-		httpError(w, err, http.StatusInternalServerError)
+		fail(w, err)
 		return
 	}
 	out := []redact.Prompt{}
@@ -222,36 +210,39 @@ func (s *Server) redactionPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := s.index.Files(r.PathValue("id"))
-	if errors.Is(err, os.ErrNotExist) || err == nil && f.Main == "" {
-		httpError(w, os.ErrNotExist, http.StatusNotFound)
+	if err == nil && f.Main == "" {
+		err = os.ErrNotExist
+	}
+	if err != nil {
+		fail(w, err)
 		return
 	}
+	prompts, err := previewPrompts(rd, f)
 	if err != nil {
 		httpError(w, err, http.StatusInternalServerError)
 		return
 	}
-	open := func(p string) (*os.File, bool) {
-		fh, err := os.Open(p)
-		if err != nil {
-			httpError(w, err, http.StatusInternalServerError)
-			return nil, false
-		}
-		return fh, true
+	if prompts == nil {
+		prompts = []redact.Prompt{}
 	}
-	fh, ok := open(f.Main)
-	if !ok {
-		return
+	writeJSON(w, map[string]any{"stats": rd.Stats(), "prompts": prompts})
+}
+
+// previewPrompts runs rd over a session's transcripts and returns the main transcript's
+// prompts as they would be exported.
+func previewPrompts(rd *redact.Redactor, f *sessions.SessionFiles) ([]redact.Prompt, error) {
+	fh, err := os.Open(f.Main)
+	if err != nil {
+		return nil, err
 	}
 	err = rd.PrepareEdits(fh)
 	fh.Close()
 	if err != nil {
-		httpError(w, err, http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 	// The main transcript is redacted through a pipe into the prompt lister.
-	fh, ok = open(f.Main)
-	if !ok {
-		return
+	if fh, err = os.Open(f.Main); err != nil {
+		return nil, err
 	}
 	pr, pw := io.Pipe()
 	go func() {
@@ -262,24 +253,20 @@ func (s *Server) redactionPreview(w http.ResponseWriter, r *http.Request) {
 	prompts, err := redact.ListPrompts(pr)
 	_, _ = io.Copy(io.Discard, pr)
 	if err != nil {
-		httpError(w, err, http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 	for _, a := range f.Agents {
-		if fh, ok = open(a); !ok {
-			return
+		fh, err := os.Open(a)
+		if err != nil {
+			return nil, err
 		}
 		_, err = rd.Stream(fh, io.Discard, true)
 		fh.Close()
 		if err != nil {
-			httpError(w, err, http.StatusInternalServerError)
-			return
+			return nil, err
 		}
 	}
-	if prompts == nil {
-		prompts = []redact.Prompt{}
-	}
-	writeJSON(w, map[string]any{"stats": rd.Stats(), "prompts": prompts})
+	return prompts, nil
 }
 
 func (s *Server) uploadsMeta() map[string]any {
@@ -368,11 +355,7 @@ func (s *Server) deleteUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.uploads.Remove(r.PathValue("id")); err != nil {
-		code := http.StatusInternalServerError
-		if errors.Is(err, os.ErrNotExist) {
-			code = http.StatusNotFound
-		}
-		httpError(w, err, code)
+		fail(w, err)
 		return
 	}
 	_ = s.index.Refresh(0)

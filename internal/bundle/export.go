@@ -130,7 +130,7 @@ func Export(w io.Writer, format, name, tmpDir string, items []Item, skipped []Sk
 			meta := strings.TrimSuffix(af, ".jsonl") + ".meta.json"
 			if _, err := os.Stat(meta); err == nil {
 				mp, _ := archivePath(meta)
-				if err := aw.AddFile(mp, meta, func(r io.Reader, w io.Writer) error { return rd.JSONFile(r, w) }); err != nil {
+				if err := aw.AddFile(mp, meta, rd.JSONFile); err != nil {
 					return fmt.Errorf("%s: %w", it.ID, err)
 				}
 			}

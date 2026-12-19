@@ -232,10 +232,7 @@ func (c *Config) RunDiscovery(roots []discover.Root) {
 
 func (c *Config) uniqueName(name string) string {
 	taken := map[string]bool{}
-	for _, s := range c.Sources {
-		taken[s.Name] = true
-	}
-	for _, s := range c.Discovered {
+	for _, s := range c.LocalSources() {
 		taken[s.Name] = true
 	}
 	n := name

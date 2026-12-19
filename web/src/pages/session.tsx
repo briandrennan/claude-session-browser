@@ -1,26 +1,27 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { AlertTriangle, ArrowLeft, Bot, ChevronDown, ChevronRight, Download, Info, OctagonAlert, SlidersHorizontal } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Bot, Download, Info, OctagonAlert, SlidersHorizontal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { exportSummary, FORMATS, runExport, type ExportPageState } from '@/lib/export'
+import { FORMATS, useExporter, type ExportPageState } from '@/lib/export'
 import { ClassifyButton, SuggestionReview } from '@/components/suggestion'
 import { TagEditor } from '@/components/tag-editor'
-import { Collapsible, StatusDot, ToolCallDetail } from '@/components/tool-call'
-import { FilteredCalls, ToolFilterBar } from '@/components/tool-filter'
-import { callStatus, toggled } from '@/lib/tool-call'
+import { HeadRow, Section, Stat } from '@/components/section'
+import { Chevron, Collapsible, ToolCallDetail } from '@/components/tool-call'
+import { CallList, FilteredCalls, ToolFilterBar } from '@/components/tool-filter'
+import { callStatus, SHOW_STEP } from '@/lib/tool-call'
 import { useToolFilter, type ToolFilter } from '@/lib/tool-filter'
 import { MAIN, SYSTEM, TranscriptRow, USER } from '@/components/transcript'
 import { useFetch } from '@/hooks/use-fetch'
 import { api, promptTokens, totalTokens, type AgentInfo, type Insight, type MemoryAccess, type MemoryReload, type SessionDetail, type SessionEvent } from '@/lib/api'
 import { dateTime, duration, modelLabel, time, tokens, usd } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import { cn, toggled, useToggleSet } from '@/lib/utils'
 import { useThemeContext } from '@/theme/provider'
 
 // Subagents are nominal (no rank), so they take Distinct slot hues in launch order in both
@@ -91,6 +92,7 @@ function SessionView({ id }: { id: string }) {
     setPending((p) => ({ uuid, toolId, n: (p?.n ?? 0) + 1 }))
   }
   const prompt = promptTokens(s.usage)
+  const conv = <Conversation d={d} visible={visible} allActors={allActors} setActors={setActors} onOpenAgent={openAgent} limit={limit} setLimit={setLimit} filter={filter} />
 
   return (
     <div className="flex flex-col gap-6">
@@ -157,7 +159,7 @@ function SessionView({ id }: { id: string }) {
       )}
 
       {s.archived ? (
-        <Conversation d={d} visible={visible} allActors={allActors} setActors={setActors} onOpenAgent={openAgent} limit={limit} setLimit={setLimit} filter={filter} />
+        conv
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
@@ -183,7 +185,7 @@ function SessionView({ id }: { id: string }) {
             </TabsList>
 
             <TabsContent value="conversation" forceMount className="mt-4 data-[state=inactive]:hidden">
-              <Conversation d={d} visible={visible} allActors={allActors} setActors={setActors} onOpenAgent={openAgent} limit={limit} setLimit={setLimit} filter={filter} />
+              {conv}
             </TabsContent>
             <TabsContent value="agents" forceMount className="mt-4 data-[state=inactive]:hidden">
               <Agents d={d} labels={labels} onOpenAgent={openAgent} />
@@ -204,18 +206,6 @@ function SessionView({ id }: { id: string }) {
         </>
       )}
     </div>
-  )
-}
-
-function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <Card className="gap-1 py-4">
-      <CardContent className="px-4">
-        <div className="text-xs font-medium text-muted-foreground">{label}</div>
-        <div className="mt-1 font-mono text-xl font-semibold tabular-nums">{value}</div>
-        {sub && <div className="mt-0.5 truncate text-xs text-muted-foreground" title={sub}>{sub}</div>}
-      </CardContent>
-    </Card>
   )
 }
 
@@ -253,16 +243,11 @@ function Conversation({ d, visible, allActors, setActors, onOpenAgent, limit, se
     return c
   }, [d.events])
 
-  const toggle = (a: string) => {
-    const next = new Set(visible)
-    if (!next.delete(a)) next.add(a)
-    setActors(next)
-  }
   const allVisible = allActors.every((a) => visible.has(a))
   const chip = (a: string, label: React.ReactNode, color?: string) => (
     <button
       key={a}
-      onClick={(e) => (e.altKey || e.metaKey ? setActors(new Set([a])) : toggle(a))}
+      onClick={(e) => (e.altKey || e.metaKey ? setActors(new Set([a])) : setActors(toggled(visible, a)))}
       title="Click to toggle · Alt-click to show only this actor"
       className={cn(
         'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors',
@@ -385,45 +370,35 @@ function Agents({ d, labels, onOpenAgent }: { d: SessionDetail; labels: Record<s
   )
   return (
     <div className="grid gap-6 lg:grid-cols-3">
-      <Card className="lg:col-span-2">
-        <CardHeader>
-          <CardTitle>Agent tree</CardTitle>
-          <CardDescription>Main thread and every subagent it launched, with their cost and model.</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">{renderNode(main, 0)}</CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Cost by model</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Model</TableHead>
-                <TableHead className="text-right">Out</TableHead>
-                <TableHead className="text-right">Cost</TableHead>
+      <Section
+        title="Agent tree"
+        description="Main thread and every subagent it launched, with their cost and model."
+        className="lg:col-span-2"
+        contentClassName="flex flex-col gap-3"
+      >
+        {renderNode(main, 0)}
+      </Section>
+      <Section title="Cost by model">
+        <Table>
+          <HeadRow cols={['Model', ['Out', 'text-right'], ['Cost', 'text-right']]} />
+          <TableBody>
+            {d.models.map((m) => (
+              <TableRow key={m.model}>
+                <TableCell>
+                  {modelLabel(m.model, labels)}
+                  {m.rates.map((r) => (
+                    <div key={r} className="text-[10px] text-muted-foreground">
+                      {r}
+                    </div>
+                  ))}
+                </TableCell>
+                <TableCell className="text-right font-mono text-xs">{tokens(m.usage.output)}</TableCell>
+                <TableCell className="text-right font-mono text-xs">{usd(m.cost)}</TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {d.models.map((m) => (
-                <TableRow key={m.model}>
-                  <TableCell>
-                    {modelLabel(m.model, labels)}
-                    {m.rates.map((r) => (
-                      <div key={r} className="text-[10px] text-muted-foreground">
-                        {r}
-                      </div>
-                    ))}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs">{tokens(m.usage.output)}</TableCell>
-                  <TableCell className="text-right font-mono text-xs">{usd(m.cost)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+            ))}
+          </TableBody>
+        </Table>
+      </Section>
     </div>
   )
 }
@@ -451,21 +426,12 @@ function ActorTag({ actor, actors }: { actor: string; actors: ReturnType<typeof 
   )
 }
 
-function Chevron({ open }: { open: boolean }) {
-  const C = open ? ChevronDown : ChevronRight
-  return <C className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-}
-
-const SHOW_STEP = 25
-
 function ToolCalls({ d, name, onJump, actors }: { d: SessionDetail; name: string; onJump: Jump; actors: ReturnType<typeof useActors> }) {
   const [errorsOnly, setErrorsOnly] = useState(false)
   const [shown, setShown] = useState(SHOW_STEP)
-  const [open, setOpen] = useState<Set<string>>(new Set())
   const calls = useMemo(() => d.events.filter((e) => e.kind === 'tool_use' && e.tool === name), [d.events, name])
   const hasErrors = calls.some((e) => callStatus(e) === 'error')
   const list = errorsOnly ? calls.filter((e) => callStatus(e) === 'error') : calls
-  const toggle = (k: string) => setOpen((o) => toggled(o, k))
   return (
     <div className="flex flex-col gap-1">
       {hasErrors && (
@@ -474,39 +440,33 @@ function ToolCalls({ d, name, onJump, actors }: { d: SessionDetail; name: string
         </label>
       )}
       {!list.length && <span className="text-xs text-muted-foreground">No calls in the transcript.</span>}
-      {list.slice(0, shown).map((e, i) => {
-        const k = e.toolId ?? `${e.uuid}-${i}`
-        const isOpen = open.has(k)
-        return (
-          <div key={k} className="rounded-md border">
-            <div className="flex items-center gap-2 px-2 py-1 text-xs">
-              <button className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-expanded={isOpen} onClick={() => toggle(k)}>
-                <Chevron open={isOpen} />
-                <span className="shrink-0 font-mono text-muted-foreground tabular-nums">{time(e.t)}</span>
-                <ActorTag actor={e.actor} actors={actors} />
-                <StatusDot status={callStatus(e)} />
-                <span className="truncate font-mono" title={e.summary}>
-                  {e.summary || '—'}
-                </span>
-              </button>
-              <Button variant="outline" size="xs" onClick={() => onJump(e.uuid, e.toolId)}>
-                jump
-              </Button>
-            </div>
-            {isOpen && (
-              <div className="border-t bg-muted/30 p-2">
-                <ToolCallDetail e={e} sessionId={d.summary.id} />
-              </div>
-            )}
-          </div>
-        )
-      })}
-      {list.length > shown && (
-        <Button variant="ghost" size="xs" className="w-fit" onClick={() => setShown((n) => n + SHOW_STEP)}>
-          show more ({list.length - shown} remaining)
-        </Button>
-      )}
+      <CallList
+        calls={list}
+        shown={shown}
+        onMore={() => setShown((n) => n + SHOW_STEP)}
+        sessionId={d.summary.id}
+        onJump={onJump}
+        actor={(a) => <ActorTag actor={a} actors={actors} />}
+      />
     </div>
+  )
+}
+
+// A clickable table row that toggles a full-width detail row beneath it.
+function ExpandRow({ open, onToggle, colSpan, detail, children }: { open: boolean; onToggle: () => void; colSpan: number; detail: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <>
+      <TableRow className="cursor-pointer" onClick={onToggle}>
+        {children}
+      </TableRow>
+      {open && (
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={colSpan} className="bg-muted/20 whitespace-normal">
+            <div className="w-0 min-w-full">{detail}</div>
+          </TableCell>
+        </TableRow>
+      )}
+    </>
   )
 }
 
@@ -524,8 +484,7 @@ function Tools({ d, onJump, filter }: { d: SessionDetail; onJump: Jump; filter: 
     }
     return [...by].map(([name, g]) => `${name} ${g.n}${g.agents > 1 ? ` (${g.agents} agents)` : ''}`).join(' · ')
   }
-  const [open, setOpen] = useState<Set<string>>(new Set())
-  const toggle = (k: string) => setOpen((o) => toggled(o, k))
+  const [open, toggle] = useToggleSet()
   return (
     <div className="flex flex-col gap-4">
       <ToolFilterBar filter={filter} />
@@ -537,71 +496,46 @@ function Tools({ d, onJump, filter }: { d: SessionDetail; onJump: Jump; filter: 
           actor={(a) => <ActorTag actor={a} actors={actors} />}
         />
       )}
-    <Card>
-      <CardHeader>
-        <CardTitle>Tool usage</CardTitle>
-        <CardDescription>
-          Token figures are estimates (≈4 chars/token): input is what Claude wrote into the call, output is the result text that entered context.
-          Agent rows also show the real cost of the subagents they launched.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="overflow-x-auto">
+      <Section
+        title="Tool usage"
+        description="Token figures are estimates (≈4 chars/token): input is what Claude wrote into the call, output is the result text that entered context. Agent rows also show the real cost of the subagents they launched."
+        contentClassName="overflow-x-auto"
+      >
         <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Tool</TableHead>
-              <TableHead className="w-[30%]">Calls</TableHead>
-              <TableHead className="text-right">Failed</TableHead>
-              <TableHead className="text-right">Rejected</TableHead>
-              <TableHead>By actor</TableHead>
-              <TableHead className="text-right">Input ≈tok</TableHead>
-              <TableHead className="text-right">Output ≈tok</TableHead>
-              <TableHead className="text-right">Subagent cost</TableHead>
-            </TableRow>
-          </TableHeader>
+          <HeadRow
+            cols={['Tool', ['Calls', 'w-[30%]'], ['Failed', 'text-right'], ['Rejected', 'text-right'], 'By actor', ['Input ≈tok', 'text-right'], ['Output ≈tok', 'text-right'], ['Subagent cost', 'text-right']]}
+          />
           <TableBody>
             {d.tools.map((t) => (
-              <Fragment key={t.name}>
-                <TableRow className="cursor-pointer" onClick={() => toggle(t.name)}>
-                  <TableCell className="font-mono text-xs">
-                    <button className="flex items-center gap-1.5 text-left" aria-expanded={open.has(t.name)}>
-                      <Chevron open={open.has(t.name)} />
-                      <span>
-                        {t.name}
-                        {t.group !== 'builtin' && <span className="block text-[10px] text-muted-foreground">{t.group}</span>}
-                      </span>
-                    </button>
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <div className="h-2 flex-1 rounded-full bg-muted">
-                        <div className="h-2 rounded-full bg-[var(--sequential)]" style={{ width: `${(t.calls / max) * 100}%` }} />
-                      </div>
-                      <span className="w-8 text-right font-mono text-xs tabular-nums">{t.calls}</span>
+              <ExpandRow key={t.name} open={open.has(t.name)} onToggle={() => toggle(t.name)} colSpan={8} detail={<ToolCalls d={d} name={t.name} onJump={onJump} actors={actors} />}>
+                <TableCell className="font-mono text-xs">
+                  <button className="flex items-center gap-1.5 text-left" aria-expanded={open.has(t.name)}>
+                    <Chevron open={open.has(t.name)} />
+                    <span>
+                      {t.name}
+                      {t.group !== 'builtin' && <span className="block text-[10px] text-muted-foreground">{t.group}</span>}
+                    </span>
+                  </button>
+                </TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-2">
+                    <div className="h-2 flex-1 rounded-full bg-muted">
+                      <div className="h-2 rounded-full bg-[var(--sequential)]" style={{ width: `${(t.calls / max) * 100}%` }} />
                     </div>
-                  </TableCell>
-                  <TableCell className={cn('text-right font-mono text-xs', t.errors > 0 && 'text-[var(--critical)]')}>{t.errors}</TableCell>
-                  <TableCell className="text-right font-mono text-xs">{t.rejected}</TableCell>
-                  <TableCell className="min-w-48 text-xs whitespace-normal text-muted-foreground">{byActor(t.byActor)}</TableCell>
-                  <TableCell className="text-right font-mono text-xs">{tokens(t.inputTokensEst)}</TableCell>
-                  <TableCell className="text-right font-mono text-xs">{tokens(t.resultTokensEst)}</TableCell>
-                  <TableCell className="text-right font-mono text-xs">{t.subagentCost ? usd(t.subagentCost) : ''}</TableCell>
-                </TableRow>
-                {open.has(t.name) && (
-                  <TableRow className="hover:bg-transparent">
-                    <TableCell colSpan={8} className="bg-muted/20 whitespace-normal">
-                      <div className="w-0 min-w-full">
-                        <ToolCalls d={d} name={t.name} onJump={onJump} actors={actors} />
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )}
-              </Fragment>
+                    <span className="w-8 text-right font-mono text-xs tabular-nums">{t.calls}</span>
+                  </div>
+                </TableCell>
+                <TableCell className={cn('text-right font-mono text-xs', t.errors > 0 && 'text-[var(--critical)]')}>{t.errors}</TableCell>
+                <TableCell className="text-right font-mono text-xs">{t.rejected}</TableCell>
+                <TableCell className="min-w-48 text-xs whitespace-normal text-muted-foreground">{byActor(t.byActor)}</TableCell>
+                <TableCell className="text-right font-mono text-xs">{tokens(t.inputTokensEst)}</TableCell>
+                <TableCell className="text-right font-mono text-xs">{tokens(t.resultTokensEst)}</TableCell>
+                <TableCell className="text-right font-mono text-xs">{t.subagentCost ? usd(t.subagentCost) : ''}</TableCell>
+              </ExpandRow>
             ))}
           </TableBody>
         </Table>
-      </CardContent>
-    </Card>
+      </Section>
     </div>
   )
 }
@@ -609,49 +543,36 @@ function Tools({ d, onJump, filter }: { d: SessionDetail; onJump: Jump; filter: 
 function Skills({ d, onJump }: { d: SessionDetail; onJump: (uuid: string) => void }) {
   if (!d.skills.length) return <Empty text="No skills or slash commands were used in this session." />
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Skills &amp; commands</CardTitle>
-        <CardDescription>Skills invoked through the Skill tool, plus slash commands typed by the user.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Kind</TableHead>
-              <TableHead className="text-right">Uses</TableHead>
-              <TableHead>Invocations</TableHead>
+    <Section title="Skills & commands" description="Skills invoked through the Skill tool, plus slash commands typed by the user.">
+      <Table>
+        <HeadRow cols={['Name', 'Kind', ['Uses', 'text-right'], 'Invocations']} />
+        <TableBody>
+          {d.skills.map((s) => (
+            <TableRow key={`${s.kind}:${s.name}`}>
+              <TableCell className="font-mono text-sm">{s.kind === 'command' ? `/${s.name}` : s.name}</TableCell>
+              <TableCell>
+                <Badge variant={s.kind === 'skill' ? 'default' : 'outline'}>{s.kind === 'skill' ? 'skill' : 'slash command'}</Badge>
+              </TableCell>
+              <TableCell className="text-right font-mono">{s.count}</TableCell>
+              <TableCell className="max-w-xl">
+                <ul className="flex flex-col gap-1">
+                  {s.uses.map((u, i) => (
+                    <li key={i} className="flex gap-2 text-xs">
+                      <button className="shrink-0 font-mono text-muted-foreground hover:text-foreground hover:underline" onClick={() => onJump(u.uuid)}>
+                        {dateTime(u.t)}
+                      </button>
+                      <span className="truncate text-muted-foreground" title={u.args}>
+                        {u.args || '—'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {d.skills.map((s) => (
-              <TableRow key={`${s.kind}:${s.name}`}>
-                <TableCell className="font-mono text-sm">{s.kind === 'command' ? `/${s.name}` : s.name}</TableCell>
-                <TableCell>
-                  <Badge variant={s.kind === 'skill' ? 'default' : 'outline'}>{s.kind === 'skill' ? 'skill' : 'slash command'}</Badge>
-                </TableCell>
-                <TableCell className="text-right font-mono">{s.count}</TableCell>
-                <TableCell className="max-w-xl">
-                  <ul className="flex flex-col gap-1">
-                    {s.uses.map((u, i) => (
-                      <li key={i} className="flex gap-2 text-xs">
-                        <button className="shrink-0 font-mono text-muted-foreground hover:text-foreground hover:underline" onClick={() => onJump(u.uuid)}>
-                          {dateTime(u.t)}
-                        </button>
-                        <span className="truncate text-muted-foreground" title={u.args}>
-                          {u.args || '—'}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
+          ))}
+        </TableBody>
+      </Table>
+    </Section>
   )
 }
 
@@ -799,67 +720,45 @@ function MemoryDetail({ m, d, byTool, onJump, actors }: { m: SessionDetail['memo
 
 function Memories({ d, onJump }: { d: SessionDetail; onJump: Jump }) {
   const actors = useActors(d)
-  const [open, setOpen] = useState<Set<string>>(new Set())
+  const [open, toggle] = useToggleSet()
   const byTool = useMemo(() => {
     const m = new Map<string, SessionEvent>()
     for (const e of d.events) if (e.kind === 'tool_use' && e.toolId) m.set(e.toolId, e)
     return m
   }, [d.events])
-  const toggle = (k: string) => setOpen((o) => toggled(o, k))
   if (!d.memories.length)
     return <Empty text="No CLAUDE.md, rules or auto-memory files were loaded, read or written in this session." />
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Memories</CardTitle>
-        <CardDescription>CLAUDE.md files, rules and auto-memory files that were loaded into context or read/written by tools. Expand a row to see each access.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Path</TableHead>
-              <TableHead>Kind</TableHead>
-              <TableHead>Operations</TableHead>
-              <TableHead className="text-right">≈Tokens</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {d.memories.map((m) => (
-              <Fragment key={m.path}>
-                <TableRow className="cursor-pointer" onClick={() => toggle(m.path)}>
-                  <TableCell className="max-w-lg font-mono text-xs" title={m.path}>
-                    <button className="flex max-w-full items-center gap-1.5 text-left" aria-expanded={open.has(m.path)}>
-                      <Chevron open={open.has(m.path)} />
-                      <span className="truncate">{m.path}</span>
-                    </button>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{m.kind}</Badge>
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {Object.entries(m.ops)
-                      .sort(([a], [b]) => OP_ORDER.indexOf(a) - OP_ORDER.indexOf(b))
-                      .map(([k, v]) => `${k} ×${v}`)
-                      .join(' · ')}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs">{m.tokensEst ? tokens(m.tokensEst) : '–'}</TableCell>
-                </TableRow>
-                {open.has(m.path) && (
-                  <TableRow className="hover:bg-transparent">
-                    <TableCell colSpan={4} className="bg-muted/20 whitespace-normal">
-                      <div className="w-0 min-w-full">
-                        <MemoryDetail m={m} d={d} byTool={byTool} onJump={onJump} actors={actors} />
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )}
-              </Fragment>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
+    <Section
+      title="Memories"
+      description="CLAUDE.md files, rules and auto-memory files that were loaded into context or read/written by tools. Expand a row to see each access."
+    >
+      <Table>
+        <HeadRow cols={['Path', 'Kind', 'Operations', ['≈Tokens', 'text-right']]} />
+        <TableBody>
+          {d.memories.map((m) => (
+            <ExpandRow key={m.path} open={open.has(m.path)} onToggle={() => toggle(m.path)} colSpan={4} detail={<MemoryDetail m={m} d={d} byTool={byTool} onJump={onJump} actors={actors} />}>
+              <TableCell className="max-w-lg font-mono text-xs" title={m.path}>
+                <button className="flex max-w-full items-center gap-1.5 text-left" aria-expanded={open.has(m.path)}>
+                  <Chevron open={open.has(m.path)} />
+                  <span className="truncate">{m.path}</span>
+                </button>
+              </TableCell>
+              <TableCell>
+                <Badge variant="outline">{m.kind}</Badge>
+              </TableCell>
+              <TableCell className="text-xs">
+                {Object.entries(m.ops)
+                  .sort(([a], [b]) => OP_ORDER.indexOf(a) - OP_ORDER.indexOf(b))
+                  .map(([k, v]) => `${k} ×${v}`)
+                  .join(' · ')}
+              </TableCell>
+              <TableCell className="text-right font-mono text-xs">{m.tokensEst ? tokens(m.tokensEst) : '–'}</TableCell>
+            </ExpandRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Section>
   )
 }
 
@@ -902,19 +801,9 @@ function Empty({ text }: { text: string }) {
   return <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">{text}</div>
 }
 
-// ExportMenu exports this session: a full transcript in one click, or with redaction and
-// prompt edits on the export page.
 function ExportMenu({ session }: { session: SessionDetail['summary'] }) {
   const navigate = useNavigate()
-  const [msg, setMsg] = useState<{ ok: boolean; text: string }>()
-  const quick = async (format: (typeof FORMATS)[number]['value']) => {
-    setMsg(undefined)
-    try {
-      setMsg({ ok: true, text: exportSummary(await runExport({ format, redaction: {}, sessions: [{ id: session.id }] })) })
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message })
-    }
-  }
+  const { msg, run } = useExporter()
   return (
     <div className="ml-auto flex items-center gap-2">
       {msg && <span className={cn('text-xs', msg.ok ? 'text-muted-foreground' : 'text-destructive')}>{msg.text}</span>}
@@ -927,7 +816,7 @@ function ExportMenu({ session }: { session: SessionDetail['summary'] }) {
         <DropdownMenuContent align="end">
           <DropdownMenuLabel className="font-normal text-muted-foreground">Full transcript</DropdownMenuLabel>
           {FORMATS.map((f) => (
-            <DropdownMenuItem key={f.value} onSelect={() => quick(f.value)}>
+            <DropdownMenuItem key={f.value} onSelect={() => run({ format: f.value, redaction: {}, sessions: [{ id: session.id }] })}>
               <Download /> <span className="font-mono">{f.label}</span>
             </DropdownMenuItem>
           ))}

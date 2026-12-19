@@ -171,10 +171,6 @@ export function compileGlob(glob: string): Glob {
   return { test: (path) => alts.some((t) => matchToks(t, path)) }
 }
 
-export function matchGlob(glob: string, path: string): boolean {
-  return compileGlob(glob).test(path)
-}
-
 // Splits on commas (outside braces/brackets) and whitespace.
 export function splitGlobs(text: string): string[] {
   const out: string[] = []

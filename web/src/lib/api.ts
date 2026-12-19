@@ -104,7 +104,7 @@ export type ToolCallFull = {
   toolId: string
   name: string
   input: unknown
-  result?: { text: string; chars: number; isError: boolean; truncated?: boolean } | null
+  result?: ToolResult | null
 }
 
 export type SessionEvent = {
@@ -338,6 +338,8 @@ const json = (method: string, body: unknown): RequestInit => ({
 
 export type Range = { from: Date; to: Date }
 
+type Enrichment = { tags: string[]; note: string; suggestion?: Suggestion }
+
 const rangeParams = (r: Range) => `from=${encodeURIComponent(r.from.toISOString())}&to=${encodeURIComponent(r.to.toISOString())}`
 
 export const api = {
@@ -356,17 +358,13 @@ export const api = {
   },
   usage: (r: Range, group: string) =>
     req<UsageResult>(`/api/usage?${rangeParams(r)}&group=${group}&tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`),
-  setEnrichment: (id: string, tags: string[], note = '') =>
-    req<{ tags: string[]; note: string; suggestion?: Suggestion }>(`/api/sessions/${enc(id)}/enrichment`, json('PUT', { tags, note })),
-  resolveSuggestion: (id: string, action: 'accept' | 'dismiss') =>
-    req<{ tags: string[]; note: string; suggestion?: Suggestion }>(`/api/sessions/${enc(id)}/suggestion/${action}`, { method: 'POST' }),
+  setEnrichment: (id: string, tags: string[], note = '') => req<Enrichment>(`/api/sessions/${enc(id)}/enrichment`, json('PUT', { tags, note })),
+  resolveSuggestion: (id: string, action: 'accept' | 'dismiss') => req<Enrichment>(`/api/sessions/${enc(id)}/suggestion/${action}`, { method: 'POST' }),
   classify: (body: { ids?: string[]; from?: string; to?: string }) =>
     req<{ queued: number; status: ClassifierStatus }>('/api/classify', json('POST', body)),
   classifyStatus: () => req<ClassifierStatus>('/api/classify'),
   pricing: () => req<PricingInfo>('/api/pricing'),
   checkPricing: () => req<PricingCheck>('/api/pricing/check', { method: 'POST' }),
-  addTag: (tag: string) => req<string[]>('/api/tags', json('POST', { tag })),
-  deleteTag: (tag: string) => req<string[]>(`/api/tags/${encodeURIComponent(tag)}`, { method: 'DELETE' }),
   prompts: (id: string) => req<Prompt[]>(`/api/sessions/${enc(id)}/prompts`),
   previewRedaction: (id: string, spec: RedactionSpec) => req<RedactionPreview>(`/api/sessions/${enc(id)}/redaction-preview`, json('POST', spec)),
   createExport: (body: ExportRequest) => req<ExportTicket>('/api/exports', json('POST', body)),

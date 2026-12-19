@@ -3,7 +3,8 @@ import { ChevronRight, FolderOpen, Monitor, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
+import { HeadRow } from '@/components/section'
 import { useFetch } from '@/hooks/use-fetch'
 import { api, type SourceInfo } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -28,21 +29,6 @@ const KIND_LABEL: Record<SourceInfo['kind'], string> = {
   upload: 'upload',
 }
 
-function KindBadge({ s }: { s: SourceInfo }) {
-  return (
-    <span className="flex flex-wrap gap-1">
-      <Badge variant={s.kind === 'discovered' ? 'secondary' : 'outline'} className="font-normal">
-        {KIND_LABEL[s.kind]}
-      </Badge>
-      {s.origin === 'windows' && (
-        <Badge variant="outline" className="font-normal">
-          <Monitor /> Windows
-        </Badge>
-      )}
-    </span>
-  )
-}
-
 function SourcesDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const res = useFetch(() => api.sources(), [])
   const [showLog, setShowLog] = useState(false)
@@ -65,21 +51,22 @@ function SourcesDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
         {res.error && <p className="text-sm text-destructive">{res.error.message}</p>}
         {res.data && (
           <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>From</TableHead>
-                <TableHead>Path</TableHead>
-                <TableHead className="text-right">Sessions</TableHead>
-                <TableHead className="text-right">Archived</TableHead>
-              </TableRow>
-            </TableHeader>
+            <HeadRow cols={['Name', 'From', 'Path', ['Sessions', 'text-right'], ['Archived', 'text-right']]} />
             <TableBody>
               {sources.map((s) => (
                 <TableRow key={s.name}>
                   <TableCell className="font-medium">{s.name}</TableCell>
                   <TableCell>
-                    <KindBadge s={s} />
+                    <span className="flex flex-wrap gap-1">
+                      <Badge variant={s.kind === 'discovered' ? 'secondary' : 'outline'} className="font-normal">
+                        {KIND_LABEL[s.kind]}
+                      </Badge>
+                      {s.origin === 'windows' && (
+                        <Badge variant="outline" className="font-normal">
+                          <Monitor /> Windows
+                        </Badge>
+                      )}
+                    </span>
                   </TableCell>
                   <TableCell className="max-w-[28rem] font-mono text-xs break-all whitespace-normal">
                     {s.path ?? <span className="text-muted-foreground">temporary upload folder</span>}

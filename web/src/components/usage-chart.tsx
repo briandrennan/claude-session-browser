@@ -9,7 +9,7 @@ import { useThemeContext } from '@/theme/provider'
 
 export type Metric = 'cost' | 'tokens' | 'output' | 'sessions'
 
-export const metricValue = (r: UsageRow, m: Metric) =>
+const metricValue = (r: UsageRow, m: Metric) =>
   m === 'cost' ? r.cost : m === 'tokens' ? totalTokens(r.usage) : m === 'output' ? r.usage.output : r.sessions
 
 export const formatMetric = (v: number, m: Metric) => (m === 'cost' ? usd(v) : m === 'sessions' ? `${v}` : tokens(v))
@@ -28,29 +28,22 @@ type Props = { data: UsageResult; metric: Metric; hourly: boolean; grouping: Gro
 
 export function UsageChart({ data, metric, hourly, grouping, label }: Props) {
   const { shown, chartMode } = useThemeContext()
-  const { rows, series, config, plan } = useMemo(() => {
+  const { rows, config, plan } = useMemo(() => {
     const totals = new Map<string, number>()
     for (const r of data.rows) totals.set(r.group, (totals.get(r.group) ?? 0) + metricValue(r, metric))
     const plan = planSeries(totals, { grouping, mode: chartMode, chart: shown.chart, theme: shown.mode })
-    const series = plan.series.map((s) => s.key)
-    const keyOf = plan.keyOf
-
-    const byBucket = new Map<string, Record<string, number | string>>(data.buckets.map((b) => [b, { bucket: b }]))
+    // Recharts dataKeys can't contain dots/spaces safely, so map to s0..sN.
+    const dataKey = new Map(plan.series.map((s, i) => [s.key, `s${i}`]))
+    const zero = Object.fromEntries(plan.series.map((_, i) => [`s${i}`, 0]))
+    const byBucket = new Map<string, Record<string, number | string>>(data.buckets.map((b) => [b, { bucket: b, ...zero }]))
     for (const r of data.rows) {
       const row = byBucket.get(r.bucket)
-      if (!row) continue
-      const k = keyOf(r.group)
-      row[k] = ((row[k] as number) ?? 0) + metricValue(r, metric)
+      const k = dataKey.get(plan.keyOf(r.group))
+      if (row && k) row[k] = (row[k] as number) + metricValue(r, metric)
     }
     const config: ChartConfig = {}
     plan.series.forEach((s, i) => (config[`s${i}`] = { label: s.key === OTHER ? OTHER : label(s.key), color: s.color }))
-    // Recharts dataKeys can't contain dots/spaces safely, so map to s0..sN.
-    const rows = [...byBucket.values()].map((row) => {
-      const out: Record<string, number | string> = { bucket: row.bucket }
-      series.forEach((s, i) => (out[`s${i}`] = (row[s] as number) ?? 0))
-      return out
-    })
-    return { rows, series, config, plan }
+    return { rows: [...byBucket.values()], config, plan }
   }, [data, metric, label, grouping, chartMode, shown])
 
   const tick = (b: string) => {
@@ -59,7 +52,7 @@ export function UsageChart({ data, metric, hourly, grouping, label }: Props) {
     return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
   }
 
-  if (!series.length) {
+  if (!plan.series.length) {
     return <div className="flex h-[300px] items-center justify-center text-sm text-muted-foreground">No usage in this range.</div>
   }
 
@@ -88,24 +81,23 @@ export function UsageChart({ data, metric, hourly, grouping, label }: Props) {
               />
             }
           />
-          {series.map((_, i) => (
+          {plan.series.map((_, i) => (
             <Bar
               key={i}
               dataKey={`s${i}`}
               stackId="a"
               fill={`var(--color-s${i})`}
               shape={Segment}
-              radius={i === series.length - 1 ? [4, 4, 0, 0] : 0}
+              radius={i === plan.series.length - 1 ? [4, 4, 0, 0] : 0}
             />
           ))}
         </BarChart>
       </ChartContainer>
-      {series.length > 1 && <Legend plan={plan} config={config} note={note(plan, grouping, metric, shown.mode)} />}
+      {plan.series.length > 1 && <Legend plan={plan} config={config} note={note(plan, grouping, metric, shown.mode)} />}
     </div>
   )
 }
 
-// One-line key for what hue and lightness mean, in plain words.
 function note(plan: Plan, grouping: Grouping, metric: Metric, mode: 'light' | 'dark') {
   if (!plan.shade) return null
   const stronger = mode === 'light' ? 'darker' : 'brighter'

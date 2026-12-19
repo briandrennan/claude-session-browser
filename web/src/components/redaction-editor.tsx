@@ -96,14 +96,7 @@ export function RedactionEditor({ value, onChange, matches, compact }: Props) {
             <Flag on={!!r.regex} onClick={() => setRule(i, { regex: !r.regex })} title="Regular expression (Go RE2 syntax; $1 in the replacement)">
               .*
             </Flag>
-            <select
-              className="h-8 rounded-md border bg-transparent px-2 text-xs"
-              value={r.scope ?? 'all'}
-              onChange={(e) => setRule(i, { scope: e.target.value as RedactionRule['scope'] })}
-            >
-              <option value="prompts">Prompts</option>
-              <option value="all">All text</option>
-            </select>
+            <ScopeSelect value={r.scope ?? 'all'} onChange={(scope) => setRule(i, { scope })} />
             {matches && matches[i] !== undefined && (
               <span className="text-xs text-muted-foreground tabular-nums">{matches[i]} matches</span>
             )}
@@ -131,21 +124,27 @@ function Flag({ on, onClick, title, children }: { on: boolean; onClick: () => vo
   )
 }
 
-// WordList turns a pasted list of words (foul language, names…) into whole-word,
-// case-insensitive rules.
+type Scope = NonNullable<RedactionRule['scope']>
+
+function ScopeSelect({ value, onChange }: { value: Scope; onChange: (v: Scope) => void }) {
+  return (
+    <select className="h-8 rounded-md border bg-transparent px-2 text-xs" value={value} onChange={(e) => onChange(e.target.value as Scope)}>
+      <option value="prompts">Prompts</option>
+      <option value="all">All text</option>
+    </select>
+  )
+}
+
 function WordList({ onAdd }: { onAdd: (rules: RedactionRule[]) => void }) {
   const [words, setWords] = useState('')
   const [replace, setReplace] = useState('****')
-  const [scope, setScope] = useState<'prompts' | 'all'>('all')
+  const [scope, setScope] = useState<Scope>('all')
   const list = [...new Set(words.split(/[\n,]+/).map((w) => w.trim()).filter(Boolean))]
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <Input className="h-8 w-56 text-xs" placeholder="Word list: damn, heck, …" value={words} onChange={(e) => setWords(e.target.value)} />
       <Input className="h-8 w-20 font-mono text-xs" value={replace} onChange={(e) => setReplace(e.target.value)} title="Replacement" />
-      <select className="h-8 rounded-md border bg-transparent px-2 text-xs" value={scope} onChange={(e) => setScope(e.target.value as 'prompts' | 'all')}>
-        <option value="prompts">Prompts</option>
-        <option value="all">All text</option>
-      </select>
+      <ScopeSelect value={scope} onChange={setScope} />
       <Button
         size="xs"
         variant="outline"

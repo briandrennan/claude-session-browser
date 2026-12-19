@@ -3,11 +3,10 @@
 // Every number below was measured with the dataviz validator (validate_palette.js);
 // see the notes next to each cap.
 
-import { GATE, adjacentOk, deltaE, fitChroma, hexToOklch, oklchToHex, pairOk, type Oklch } from '@/lib/color'
+import { GATE, adjacentOk, fitChroma, hexToOklch, oklchToHex, pairOk, type Oklch } from '@/lib/color'
 import { baseDark, baseLight } from '@/theme/base'
 import type { Mode } from '@/theme/types'
 
-export { deltaE }
 export const OTHER = 'Other'
 
 // OKLCH lightness band that marks may use, per mode (dataviz color formula check 2).

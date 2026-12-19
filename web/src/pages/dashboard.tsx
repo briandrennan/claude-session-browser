@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Section, Stat } from '@/components/section'
 import { SessionTable } from '@/components/session-table'
 import { UPLOADS_CHANGED } from '@/components/upload-dialog'
 import { ClassifyButton } from '@/components/suggestion'
@@ -17,13 +18,14 @@ import { api, promptTokens, totalTokens, type ClassifierStatus, type Summary, ty
 import { duration, modelLabel, sessionHref, tokens, usd } from '@/lib/format'
 import { bestInk, mix, parseColor } from '@/lib/color'
 import { PRESETS, presetRange, type Preset } from '@/lib/range'
+import type { Grouping } from '@/lib/series'
 import { useThemeContext } from '@/theme/provider'
 
-type Group = 'project' | 'model' | 'project_model' | 'source'
-const GROUPS: { value: Group; label: string }[] = [
+const GROUPS: { value: Grouping; label: string }[] = [
   { value: 'project', label: 'Project' },
   { value: 'model', label: 'Model' },
   { value: 'project_model', label: 'Project × Model' },
+  { value: 'source', label: 'Person' },
 ]
 const METRICS: { value: Metric; label: string }[] = [
   { value: 'cost', label: 'API cost' },
@@ -35,18 +37,18 @@ const METRICS: { value: Metric; label: string }[] = [
 function useDashboardParams() {
   const [params, setParams] = useSearchParams()
   const preset = (params.get('range') ?? '7D') as Preset
-  const group = (params.get('group') ?? 'project') as Group
+  const group = (params.get('group') ?? 'project') as Grouping
   const metric = (params.get('metric') ?? 'cost') as Metric
-  const range = useMemo(() => {
-    if (preset === 'custom' && params.get('from') && params.get('to')) {
-      const from = new Date(`${params.get('from')}T00:00:00`)
-      const to = new Date(`${params.get('to')}T23:59:59`)
-      return { from, to }
-    }
-    return presetRange(preset === 'custom' ? '7D' : preset)
-    // Recompute "now" only when the preset or custom bounds change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preset, params.get('from'), params.get('to')])
+  const from = params.get('from')
+  const to = params.get('to')
+  // Recompute "now" only when the preset or custom bounds change.
+  const range = useMemo(
+    () =>
+      preset === 'custom' && from && to
+        ? { from: new Date(`${from}T00:00:00`), to: new Date(`${to}T23:59:59`) }
+        : presetRange(preset === 'custom' ? '7D' : preset),
+    [preset, from, to],
+  )
   const set = (patch: Record<string, string | null>) =>
     setParams((p) => {
       for (const [k, v] of Object.entries(patch)) v === null ? p.delete(k) : p.set(k, v)
@@ -99,31 +101,13 @@ export function DashboardPage() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="mr-auto text-2xl font-semibold tracking-tight">Usage</h1>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          size="sm"
-          value={preset}
-          onValueChange={(v) => v && v !== 'custom' && set({ range: v, from: null, to: null })}
-        >
-          {PRESETS.map((p) => (
-            <ToggleGroupItem key={p} value={p} className="px-3">
-              {p}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
+        <Pick value={preset} options={PRESETS.map((p) => ({ value: p, label: p }))} onPick={(v) => v !== 'custom' && set({ range: v, from: null, to: null })} />
         <CustomRange
           active={preset === 'custom'}
           range={range}
           onChange={(r) => r.from && r.to && set({ range: 'custom', from: ymd(r.from), to: ymd(r.to) })}
         />
-        <ToggleGroup type="single" variant="outline" size="sm" value={group} onValueChange={(v) => v && set({ group: v })}>
-          {[...GROUPS, ...((meta.data?.sources.length ?? 0) > 1 ? [{ value: 'source' as Group, label: 'Person' }] : [])].map((g) => (
-            <ToggleGroupItem key={g.value} value={g.value} className="px-3">
-              {g.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
+        <Pick value={group} options={GROUPS.filter((g) => g.value !== 'source' || (meta.data?.sources.length ?? 0) > 1)} onPick={(v) => set({ group: v })} />
       </div>
 
       <KpiRow usage={usage.data?.data} sessions={own} />
@@ -133,16 +117,10 @@ export function DashboardPage() {
           <div>
             <CardTitle>{METRICS.find((m) => m.value === metric)?.label} over time</CardTitle>
             <CardDescription>
-              By {shownGroup === 'source' ? 'person' : GROUPS.find((g) => g.value === shownGroup)?.label.toLowerCase()} · list price at time of use, subagents included
+              By {GROUPS.find((g) => g.value === shownGroup)?.label.toLowerCase()} · list price at time of use, subagents included
             </CardDescription>
           </div>
-          <ToggleGroup type="single" variant="outline" size="sm" value={metric} onValueChange={(v) => v && set({ metric: v })}>
-            {METRICS.map((m) => (
-              <ToggleGroupItem key={m.value} value={m.value} className="px-2.5 text-xs">
-                {m.label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
+          <Pick value={metric} options={METRICS} onPick={(v) => set({ metric: v })} itemClass="px-2.5 text-xs" />
         </CardHeader>
         <CardContent>
           {metric !== 'sessions' && archivedCount > 0 && (
@@ -169,20 +147,16 @@ export function DashboardPage() {
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-5">
-        <Card className="lg:col-span-3">
-          <CardHeader>
-            <CardTitle>Project × model</CardTitle>
-            <CardDescription>API-equivalent cost; darker cells cost more. Shows how the model mix differs per project.</CardDescription>
-          </CardHeader>
-          <CardContent>{matrix.data ? <Matrix data={matrix.data} labels={labels} /> : <Skeleton className="h-40" />}</CardContent>
-        </Card>
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle>Friction signals</CardTitle>
-            <CardDescription>Where time and tokens were likely wasted in this range</CardDescription>
-          </CardHeader>
-          <CardContent>{own ? <Friction sessions={own} /> : <Skeleton className="h-40" />}</CardContent>
-        </Card>
+        <Section
+          title="Project × model"
+          description="API-equivalent cost; darker cells cost more. Shows how the model mix differs per project."
+          className="lg:col-span-3"
+        >
+          {matrix.data ? <Matrix data={matrix.data} labels={labels} /> : <Skeleton className="h-40" />}
+        </Section>
+        <Section title="Friction signals" description="Where time and tokens were likely wasted in this range" className="lg:col-span-2">
+          {own ? <Friction sessions={own} /> : <Skeleton className="h-40" />}
+        </Section>
       </div>
 
       <TagBreakdown
@@ -192,27 +166,27 @@ export function DashboardPage() {
         onDone={sessions.reload}
       />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Sessions</CardTitle>
-          <CardDescription>Sessions active in the selected range. Click a row to open its transcript.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {sessions.data ? (
-            <SessionTable
-              sessions={sessions.data}
-              vocabulary={vocabulary}
-              labels={labels}
-              onUpdate={updateSession}
-              onVocabulary={setVocab}
-            />
-          ) : (
-            <Skeleton className="h-64" />
-          )}
-        </CardContent>
-      </Card>
+      <Section title="Sessions" description="Sessions active in the selected range. Click a row to open its transcript.">
+        {sessions.data ? (
+          <SessionTable sessions={sessions.data} vocabulary={vocabulary} labels={labels} onUpdate={updateSession} onVocabulary={setVocab} />
+        ) : (
+          <Skeleton className="h-64" />
+        )}
+      </Section>
       {(usage.error || sessions.error) && <p className="text-sm text-destructive">{(usage.error ?? sessions.error)?.message}</p>}
     </div>
+  )
+}
+
+function Pick<T extends string>({ value, options, onPick, itemClass = 'px-3' }: { value: T; options: readonly { value: T; label: string }[]; onPick: (v: T) => void; itemClass?: string }) {
+  return (
+    <ToggleGroup type="single" variant="outline" size="sm" value={value} onValueChange={(v) => v && onPick(v as T)}>
+      {options.map((o) => (
+        <ToggleGroupItem key={o.value} value={o.value} className={itemClass}>
+          {o.label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
   )
 }
 
@@ -243,17 +217,7 @@ function CustomRange({ active, range, onChange }: { active: boolean; range: { fr
   )
 }
 
-function Kpi({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <Card className="gap-1 py-4">
-      <CardContent className="px-4">
-        <div className="text-xs font-medium text-muted-foreground">{label}</div>
-        <div className="mt-1 font-mono text-2xl font-semibold tabular-nums tracking-tight">{value}</div>
-        {sub && <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>}
-      </CardContent>
-    </Card>
-  )
-}
+const sum = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((a, x) => a + f(x), 0)
 
 function KpiRow({ usage, sessions }: { usage?: UsageResult; sessions?: Summary[] }) {
   if (!usage || !sessions) {
@@ -265,27 +229,23 @@ function KpiRow({ usage, sessions }: { usage?: UsageResult; sessions?: Summary[]
       </div>
     )
   }
-  const cost = usage.rows.reduce((a, r) => a + r.cost, 0)
-  const all = usage.rows.reduce((a, r) => a + totalTokens(r.usage), 0)
-  const output = usage.rows.reduce((a, r) => a + r.usage.output, 0)
-  const prompt = usage.rows.reduce((a, r) => a + promptTokens(r.usage), 0)
-  const cacheRead = usage.rows.reduce((a, r) => a + r.usage.cacheRead, 0)
-  const active = sessions.reduce((a, s) => a + s.activeSeconds, 0)
-  const agents = sessions.reduce((a, s) => a + s.subagents, 0)
+  const cost = sum(usage.rows, (r) => r.cost)
+  const all = sum(usage.rows, (r) => totalTokens(r.usage))
+  const output = sum(usage.rows, (r) => r.usage.output)
+  const prompt = sum(usage.rows, (r) => promptTokens(r.usage))
+  const cacheRead = sum(usage.rows, (r) => r.usage.cacheRead)
+  const active = sum(sessions, (s) => s.activeSeconds)
+  const agents = sum(sessions, (s) => s.subagents)
   const priced = sessions.filter((s) => !s.archived).length
   const archived = sessions.length - priced
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-      <Kpi label="API-equivalent cost" value={usd(cost)} sub={priced ? `${usd(cost / priced)} / session` : undefined} />
-      <Kpi
-        label="Sessions"
-        value={`${sessions.length}`}
-        sub={archived ? `${archived} archived · ${agents} subagents` : `${agents} subagents launched`}
-      />
-      <Kpi label="Active time" value={duration(active)} sub="gaps capped at 5 min" />
-      <Kpi label="Tokens processed" value={tokens(all)} sub={`${tokens(output)} output`} />
-      <Kpi label="Cache hit rate" value={prompt ? `${Math.round((cacheRead / prompt) * 100)}%` : '–'} sub="cache reads / prompt tokens" />
-      <Kpi label="Cost per active hour" value={active ? usd(cost / (active / 3600)) : '–'} />
+      <Stat big label="API-equivalent cost" value={usd(cost)} sub={priced ? `${usd(cost / priced)} / session` : undefined} />
+      <Stat big label="Sessions" value={`${sessions.length}`} sub={archived ? `${archived} archived · ${agents} subagents` : `${agents} subagents launched`} />
+      <Stat big label="Active time" value={duration(active)} sub="gaps capped at 5 min" />
+      <Stat big label="Tokens processed" value={tokens(all)} sub={`${tokens(output)} output`} />
+      <Stat big label="Cache hit rate" value={prompt ? `${Math.round((cacheRead / prompt) * 100)}%` : '–'} sub="cache reads / prompt tokens" />
+      <Stat big label="Cost per active hour" value={active ? usd(cost / (active / 3600)) : '–'} />
     </div>
   )
 }
@@ -367,12 +327,11 @@ function useCellInk() {
 }
 
 function Friction({ sessions }: { sessions: Summary[] }) {
-  const sum = (f: (s: Summary) => number) => sessions.reduce((a, s) => a + f(s), 0)
   const items = [
-    { label: 'Failed tool calls', value: sum((s) => s.toolErrors), of: sum((s) => s.toolCalls) },
-    { label: 'Rejected tool calls', value: sum((s) => s.rejections) },
-    { label: 'User interruptions', value: sum((s) => s.interrupts) },
-    { label: 'Context compactions', value: sum((s) => s.compactions) },
+    { label: 'Failed tool calls', value: sum(sessions, (s) => s.toolErrors), of: sum(sessions, (s) => s.toolCalls) },
+    { label: 'Rejected tool calls', value: sum(sessions, (s) => s.rejections) },
+    { label: 'User interruptions', value: sum(sessions, (s) => s.interrupts) },
+    { label: 'Context compactions', value: sum(sessions, (s) => s.compactions) },
   ]
   const worst = [...sessions]
     .map((s) => ({ s, score: s.toolErrors + s.rejections * 2 + s.interrupts * 3 + s.compactions * 2 }))

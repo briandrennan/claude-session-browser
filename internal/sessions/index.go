@@ -3,19 +3,21 @@ package sessions
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bdrennan/claude-session-browser/internal/config"
+	"github.com/bdrennan/claude-session-browser/internal/jsonl"
 	"github.com/bdrennan/claude-session-browser/internal/pricing"
 )
 
@@ -119,11 +121,9 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 	var jobs []job
 	found := map[string]bool{}
 	sources := ix.Sources()
-	ephemeral := map[string]bool{}
+	ephemeral := map[string]bool{} // by name, for every source
 	for _, src := range sources {
 		ephemeral[src.Name] = src.Ephemeral
-	}
-	for _, src := range sources {
 		mains, _ := filepath.Glob(filepath.Join(src.Path, "projects", "*", "*.jsonl"))
 		legacy := map[string][]string{}
 		var sessionsFiles []string
@@ -158,11 +158,13 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 	ix.mu.RLock()
 	parser := ix.parser
 	ix.mu.RUnlock()
-	results := make(chan *entry, len(jobs))
+	type result struct {
+		id string
+		e  *entry // nil when the transcript produced no entry this run
+	}
+	results := make(chan result, len(jobs))
 	sem := make(chan struct{}, runtime.NumCPU())
 	var wg sync.WaitGroup
-	var skipMu sync.Mutex
-	skipped := map[string]bool{} // transcripts that produced no entry this run
 	for _, j := range jobs {
 		wg.Add(1)
 		sem <- struct{}{}
@@ -172,22 +174,27 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 			d, pts, err := parser.Parse(j.path, j.source, j.extra)
 			if err != nil {
 				log.Printf("parse %s: %v", j.path, err)
-				skipMu.Lock()
-				skipped[j.id] = true
-				skipMu.Unlock()
+				results <- result{id: j.id}
 				return
 			}
 			if d.Summary.Start.IsZero() {
-				skipMu.Lock()
-				skipped[j.id] = true
-				skipMu.Unlock()
-				return // empty transcript
+				results <- result{id: j.id} // empty transcript
+				return
 			}
-			results <- &entry{path: j.path, source: j.source, extra: j.extra, sig: j.sig, summary: d.Summary, raw: pts}
+			results <- result{j.id, &entry{path: j.path, source: j.source, extra: j.extra, sig: j.sig, summary: d.Summary, raw: pts}}
 		}(j)
 	}
 	wg.Wait()
 	close(results)
+	skipped := map[string]bool{}
+	var parsed []*entry
+	for r := range results {
+		if r.e == nil {
+			skipped[r.id] = true
+		} else {
+			parsed = append(parsed, r.e)
+		}
+	}
 
 	// Transcripts with no entry (empty, or unreadable mid-write) don't count as
 	// live, so their sessions stay listed from the prompt history.
@@ -202,7 +209,7 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 	archived := ix.loadArchives(sources, live)
 
 	ix.mu.Lock()
-	for e := range results {
+	for _, e := range parsed {
 		ix.entries[e.source+"/"+e.summary.ID] = e
 	}
 	for k, e := range archived { // never collides with a transcript: loadArchives skips found ids
@@ -232,11 +239,14 @@ func (ix *Index) Refresh(maxAge time.Duration) error {
 
 // loadArchives returns archived sessions for every source, rebuilding a
 // source's set only when its history or sessions-index files changed.
+// The returned map is the index's own: callers must not change it.
 func (ix *Index) loadArchives(sources []config.Source, found map[string]bool) map[string]*entry {
 	if ix.archiveSig == nil {
 		ix.archiveSig, ix.archived = map[string]string{}, map[string]*entry{}
 	}
+	names := map[string]bool{}
 	for _, src := range sources {
+		names[src.Name] = true
 		files := archiveFiles(src.Path)
 		var sb strings.Builder
 		for _, f := range files {
@@ -269,21 +279,13 @@ func (ix *Index) loadArchives(sources []config.Source, found map[string]bool) ma
 			ix.archived[k] = e
 		}
 	}
-	present := map[string]bool{}
-	for _, src := range sources {
-		present[src.Name] = true
-	}
 	for k, e := range ix.archived {
-		if !present[e.source] {
+		if !names[e.source] {
 			delete(ix.archived, k)
 			delete(ix.archiveSig, e.source)
 		}
 	}
-	out := make(map[string]*entry, len(ix.archived))
-	for k, e := range ix.archived {
-		out[k] = e
-	}
-	return out
+	return ix.archived
 }
 
 // dedupe drops usage points whose message id already appeared in an earlier
@@ -510,40 +512,30 @@ func (ix *Index) ToolCall(sessionID, toolID string) (*ToolCallFull, error) {
 // scanToolCall fills out from the tool_use and tool_result blocks for toolID in one file;
 // it reports true once both have been seen.
 func scanToolCall(path, toolID string, out *ToolCallFull, found *bool) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
 	needle := []byte(toolID)
-	r := bufio.NewReaderSize(f, 1<<20)
-	for {
-		line, err := r.ReadBytes('\n')
-		if bytes.Contains(line, needle) {
-			var rl rawLine
-			var blocks []block
-			if json.Unmarshal(line, &rl) == nil && rl.Message != nil && json.Unmarshal(rl.Message.Content, &blocks) == nil {
-				for _, b := range blocks {
-					switch {
-					case (b.Type == "tool_use" || b.Type == "server_tool_use") && b.ID == toolID && !*found:
-						out.Name, out.Input, *found = b.Name, b.Input, true
-					case b.Type == "tool_result" && b.ToolUseID == toolID && out.Result == nil:
-						text := blockContentText(b.Content)
-						out.Result = &ToolResult{Text: clip(text, maxFullText), Chars: len(text), IsError: b.IsError, Truncated: len(text) > maxFullText}
-					}
+	err := jsonl.File(path, func(line []byte) error {
+		if !bytes.Contains(line, needle) {
+			return nil
+		}
+		var rl rawLine
+		var blocks []block
+		if json.Unmarshal(line, &rl) == nil && rl.Message != nil && json.Unmarshal(rl.Message.Content, &blocks) == nil {
+			for _, b := range blocks {
+				switch {
+				case (b.Type == "tool_use" || b.Type == "server_tool_use") && b.ID == toolID && !*found:
+					out.Name, out.Input, *found = b.Name, b.Input, true
+				case b.Type == "tool_result" && b.ToolUseID == toolID && out.Result == nil:
+					text := blockContentText(b.Content)
+					out.Result = &ToolResult{Text: clip(text, maxFullText), Chars: len(text), IsError: b.IsError, Truncated: len(text) > maxFullText}
 				}
 			}
-			if *found && out.Result != nil {
-				return true, nil
-			}
 		}
-		if err != nil {
-			if err == io.EOF {
-				err = nil
-			}
-			return false, err
+		if *found && out.Result != nil {
+			return jsonl.Stop
 		}
-	}
+		return nil
+	})
+	return err == nil && *found && out.Result != nil, err
 }
 
 type UsageQuery struct {
@@ -575,9 +567,8 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 		q.Loc = time.Local
 	}
 	layout := "2006-01-02"
-	step := 24 * time.Hour
 	if q.Bucket == "hour" {
-		layout, step = "2006-01-02T15:00", time.Hour
+		layout = "2006-01-02T15:00"
 	}
 	trunc := func(t time.Time) time.Time {
 		t = t.In(q.Loc)
@@ -586,8 +577,9 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 		}
 		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, q.Loc)
 	}
-	// Open-ended ranges ("All") start at the first recorded activity, not 1970.
 	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	// Open-ended ranges ("All") start at the first recorded activity, not 1970.
 	var first time.Time
 	for _, e := range ix.entries {
 		if ix.ephemeral[e.source] && !q.Uploads {
@@ -599,15 +591,14 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 			}
 		}
 	}
-	ix.mu.RUnlock()
 	if q.To.Sub(q.From) > 366*24*time.Hour && first.After(q.From) {
 		q.From = first
 	}
-	var res UsageResult
+	res := UsageResult{Rows: []UsageRow{}}
 	for t := trunc(q.From); !t.After(q.To); {
 		res.Buckets = append(res.Buckets, t.Format(layout))
 		if q.Bucket == "hour" {
-			t = t.Add(step)
+			t = t.Add(time.Hour)
 		} else {
 			t = t.AddDate(0, 0, 1) // DST-safe
 		}
@@ -616,7 +607,6 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 	type key struct{ bucket, group string }
 	rows := map[key]*UsageRow{}
 	sessions := map[key]map[string]bool{}
-	ix.mu.RLock()
 	for _, e := range ix.entries {
 		if ix.ephemeral[e.source] && !q.Uploads {
 			continue
@@ -661,19 +651,12 @@ func (ix *Index) Usage(q UsageQuery) UsageResult {
 			}
 		}
 	}
-	ix.mu.RUnlock()
 	for k, r := range rows {
 		r.Sessions = len(sessions[k])
 		res.Rows = append(res.Rows, *r)
 	}
-	sort.Slice(res.Rows, func(i, j int) bool {
-		if res.Rows[i].Bucket != res.Rows[j].Bucket {
-			return res.Rows[i].Bucket < res.Rows[j].Bucket
-		}
-		return res.Rows[i].Group < res.Rows[j].Group
+	slices.SortFunc(res.Rows, func(a, b UsageRow) int {
+		return cmp.Or(cmp.Compare(a.Bucket, b.Bucket), cmp.Compare(a.Group, b.Group))
 	})
-	if res.Rows == nil {
-		res.Rows = []UsageRow{}
-	}
 	return res
 }

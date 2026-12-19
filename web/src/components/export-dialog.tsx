@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { RedactionEditor } from '@/components/redaction-editor'
 import type { ExportFormat, RedactionSpec, Summary } from '@/lib/api'
-import { exportSummary, FORMATS, runExport, type ExportPageState } from '@/lib/export'
+import { FORMATS, useExporter, type ExportPageState } from '@/lib/export'
 
 export function FormatPicker({ value, onChange }: { value: ExportFormat; onChange: (f: ExportFormat) => void }) {
   return (
@@ -24,38 +24,22 @@ type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
   sessions: Summary[]
-  title?: string
 }
 
-// ExportAllDialog exports many sessions at once with one set of redaction settings.
-export function ExportAllDialog({ open, onOpenChange, sessions, title }: Props) {
+export function ExportAllDialog({ open, onOpenChange, sessions }: Props) {
   const navigate = useNavigate()
   const [format, setFormat] = useState<ExportFormat>('zip')
   const [name, setName] = useState('')
   const [spec, setSpec] = useState<RedactionSpec>({})
-  const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string }>()
+  const { busy, msg, run } = useExporter()
   const exportable = sessions.filter((s) => !s.archived)
   const archived = sessions.length - exportable.length
-
-  const go = async () => {
-    setBusy(true)
-    setMsg(undefined)
-    try {
-      const t = await runExport({ format, name, redaction: spec, sessions: exportable.map((s) => ({ id: s.id })) })
-      setMsg({ ok: true, text: exportSummary(t) })
-    } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message })
-    } finally {
-      setBusy(false)
-    }
-  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle>{title ?? `Export ${exportable.length} session${exportable.length === 1 ? '' : 's'}`}</DialogTitle>
+          <DialogTitle>Export {exportable.length} session{exportable.length === 1 ? '' : 's'}</DialogTitle>
           <DialogDescription>
             One archive with every session's transcript and subagents. Exports are full transcripts unless you redact something below;
             upload the archive here to see the sessions again.
@@ -78,7 +62,7 @@ export function ExportAllDialog({ open, onOpenChange, sessions, title }: Props) 
           >
             <SlidersHorizontal /> Redact per session…
           </Button>
-          <Button disabled={busy || !exportable.length} onClick={go}>
+          <Button disabled={busy || !exportable.length} onClick={() => run({ format, name, redaction: spec, sessions: exportable.map((s) => ({ id: s.id })) })}>
             <Download /> {busy ? 'Preparing…' : `Export ${exportable.length}`}
           </Button>
         </DialogFooter>
